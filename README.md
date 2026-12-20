@@ -126,9 +126,7 @@ Y:\PortableApps\MusicBee\AppData\MusicYearbook\
 - **报告脚本自带**。`build_report.py` / `template.html` / `build_report.cmd` 以嵌入资源的形式编译进 DLL，
   插件启动时解包到 `<数据根>\report`，版本号变了就重新解包；用户不需要手工拷脚本。
 - **菜单、快捷键、工具栏**都不需要手工注册，装完 `工具 → 听歌年鉴 - …` 就在那里。
-- **唯一的前置条件**：生成报告需要系统里有 Python 3（python.org 安装包勾选 “Add python to PATH” 即可）。
-  `.cmd` 会依次尝试 `py -3` / `python` / `python3` / `%LOCALAPPDATA%\Programs\Python\Python3*` / `%ProgramFiles%\Python3*`；
-  都找不到时插件弹窗提示，并允许把解释器路径写进 `<数据根>\report\python.txt` 手动指定。
+- **唯一的前置条件**：生成报告需要系统里有 Python 3，装法见下一节〈安装 Python〉。
   没装 Python 时插件**照样正常记录播放**，只是点“生成报告”会提示缺 Python。
 - **可选配置**：`首选项 → 插件 → 听歌年鉴` 或 `工具 → 听歌年鉴 - 设置…`，能改“少于多少秒不算一次播放”（默认 5 秒）
   和“曲库文件数”（默认 0 = 不计覆盖率，只影响报告里的覆盖率数字）。
@@ -136,12 +134,62 @@ Y:\PortableApps\MusicBee\AppData\MusicYearbook\
 
 首次点“生成报告”但还没听过歌时，会弹「今年还没有记录到播放」而不是报错（`build_report.py` 返回 9002）。
 
+## 安装 Python（生成报告需要）
+
+**插件分两半看**：记录播放是纯 C#，装了 DLL 就能用；**生成报告**用的是 Python 脚本，所以这台机器上要有 Python 3。
+没有 Python 时插件不会崩，只是点“生成报告”会弹提示。装一次就行，之后升级插件不用重装。
+
+### 方法一：winget（Win10 1809+ / Win11，最省事）
+
+```powershell
+winget install -e --id Python.Python.3.12
+```
+
+装完**新开**一个终端（让 PATH 生效）验证：
+
+```powershell
+py -3 --version          # 期望输出 Python 3.12.x
+```
+
+### 方法二：官网安装包（任何 Windows 版本）
+
+1. 打开 <https://www.python.org/downloads/windows/>，下载最新的 **Windows installer (64-bit)**（3.10 及以上都行）。
+2. 运行安装包，**第一屏底部务必勾上 `Add python.exe to PATH`**，再点 `Install Now`。
+   这一步是最容易漏的：漏了就会“装了 Python 但插件说找不到”。
+3. 新开终端验证 `py -3 --version` 或 `python --version`。
+
+### 方法三：已经装了但插件找不到
+
+插件按这个顺序找解释器：`py -3` → `python` → `python3` →
+`%LOCALAPPDATA%\Programs\Python\Python3*\python.exe` → `%ProgramFiles%\Python3*\python.exe`。
+都不匹配（比如装在 D 盘自定义目录、或是 Microsoft Store 版的别名）时，在下面这个文件里写一行完整路径即可：
+
+```
+<数据根>\report\python.txt
+```
+
+例如：
+
+```
+D:\Tools\Python312\python.exe
+```
+
+（`<数据根>` 就是设置窗口顶部显示的那行“数据目录”，便携版一般是 `<MusicBee 安装目录>\AppData\MusicYearbook`。）
+
+### 说明
+
+- 报告侧只用 Python 标准库，不装任何第三方包也能跑；装了 `opencc` 会额外做一次简繁归一（可选）。
+- 不想装 Python 的话，需要把统计逻辑从 Python 改写成 C# 内置（约 700–900 行 + 手写 JSON 输出），
+  这样发布物就彻底零依赖；目前还在路线图里，没有实现。
+
+
 ## 报告怎么生成
 
 插件只负责调 `report\build_report.cmd <year|all>`，真正的统计在 Python 里做：读当年的 `plays.jsonl` → 算指标 → 把 JSON 塞进 `template.html` 的占位符 → 写 `out\<year>.html`。这样改版式不用重编 DLL，改 `template.html` 就行。
 
 需要 Python 3（报告侧只用到标准库，装了 `opencc` 会顺带做简繁归一）。`build_report.cmd` 依次尝试
-`py -3`（本机 Python 3.13）、`python`、`report\python.txt` 里写的解释器、最后才回落到旧沙箱解释器。
+`py -3` → `python` → `python3` → 常见安装目录 → `report\python.txt` 里手写的解释器，都没有就以退出码 9001 结束，
+插件会弹窗提示怎么装（见上一节）。
 **注意 `.cmd` 必须是 CRLF 换行**，用 LF 保存会让 cmd 把行拆错。
 
 ## 导入 MusicBeeWrapped 的历史数据（可选、一次性、只对我这台机器有意义）
@@ -170,5 +218,6 @@ py -3 tools\import_wrapped_xml.py --data-root "Y:\PortableApps\MusicBee\AppData\
 - [x] 报告 v2：热力图、月度歌手、初遇/陪伴、深夜明细、周情绪、音乐年龄、新发行、播放模式、完整率、关键词
 - [x] 一键生成：菜单/快捷键触发，后台跑 Python，自动用默认浏览器打开本地 html
 - [ ] 历年报告：真正的「合订本」版式（每年一页 + 全期总览）
+- [ ] 统计改用 C# 内置实现，彻底去掉 Python 依赖（当前报告依赖 Python 3）
 - [ ] 曲库回填：用 `Library_QueryFiles` 给旧记录补 durationMs / 标签
 - [ ] 音乐颜色 / 封面墙（需要读 APIC，用户暂缓）
