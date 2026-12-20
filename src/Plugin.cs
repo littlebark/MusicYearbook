@@ -20,12 +20,16 @@ namespace MusicBeePlugin
         private readonly PluginInfo _about = new PluginInfo();
 
         private const string AppName = "MusicYearbook";
-        private const int DefaultMinPlayMs = 5000;
+        // 与原版 MusicBeeWrapped 对齐：播满 30 秒才算一次播放
+        private const int DefaultMinPlayMs = 30000;
+        // 5 秒预写：播满 5 秒先落一条临时记录，曲末回填时长；防止 MusicBee 崩溃时丢掉正在播的歌
+        private const int PrewriteMs = 5000;
         private const int TickMs = 1000;
         // 排查用开关：false 时完全不采样（不调用任何 MusicBee API）
         private const bool SamplingEnabled = true;
         private const int SeekThresholdMs = 2500;      // 位置跳变超过这个值算一次拖动
         private const int SessionGapMinutes = 30;     // 间隔超过 30 分钟算新的一场
+        private const int ConfigVersion = 2;          // v2：门槛 30 秒 + 5 秒预写
 
         private System.Windows.Forms.Timer _timer;
         private readonly object _lock = new object();
@@ -64,8 +68,8 @@ namespace MusicBeePlugin
             _about.Author = "bark";
             _about.TargetApplication = "MusicBee";
             _about.VersionMajor = 0;
-            _about.VersionMinor = 3;
-            _about.Revision = 1;
+            _about.VersionMinor = 4;
+            _about.Revision = 0;
             _about.MinInterfaceVersion = MinInterfaceVersion;
             _about.MinApiRevision = MinApiRevision;
             _about.ReceiveNotifications = ReceiveNotificationFlags.StartupOnly | ReceiveNotificationFlags.PlayerEvents;
@@ -81,12 +85,11 @@ namespace MusicBeePlugin
                 _logPath = Path.Combine(_dataRoot, "plugin.log");
                 EnsureConfig();
                 EnsureReportAssets();
+                FinalizeStaleProvisional();
                 Log("loaded · musicbee " + _api.MusicBeeVersion + " · api " + _api.ApiRevision + " · data=" + _dataRoot);
-                // 必须用 WinForms 定时器：它的 Tick 在 MusicBee 的 UI 线程上跑，
-                // 这样所有 MusicBee API 调用都在 UI 线程，跨线程调 API 会让 MusicBee 内部空引用崩溃。
-                _timer = new System.Windows.Forms.Timer { Interval = TickMs };
-                _timer.Tick += (s, e) => Tick(null);
-                if (SamplingEnabled) _timer.Start();
+                // 定时器不在这里创建：Initialise 不保证在 MusicBee 的 UI 线程上执行，
+                // 在这里 new 出来的 WinForms Timer 不会 tick。改到 PluginStartup 通知里启动
+                // （那个通知是 UI 线程发出来的），见 EnsureTimer()。
             }
             catch (Exception ex) { Log("init error: " + ex); }
 
@@ -106,6 +109,7 @@ namespace MusicBeePlugin
                 {
                     case NotificationType.PluginStartup:
                     case NotificationType.MusicBeeStarted:
+                        EnsureTimer();
                         AddMenuItems();
                         break;
                     case NotificationType.TrackChanging:
@@ -163,7 +167,7 @@ namespace MusicBeePlugin
             table.Controls.Add(lblRoot, 0, 0);
             table.SetColumnSpan(lblRoot, 3);
 
-            var lblSec = new Label { Text = "少于多少秒不算一次播放：", AutoSize = true, Anchor = AnchorStyles.Left };
+            var lblSec = new Label { Text = "听满多少秒才算一次播放：", AutoSize = true, Anchor = AnchorStyles.Left };
             var numSec = new NumericUpDown
             {
                 Minimum = 0,
@@ -172,7 +176,7 @@ namespace MusicBeePlugin
                 Width = 64,
                 Anchor = AnchorStyles.Left
             };
-            var lblSecUnit = new Label { Text = "秒（0 = 全部记录）", AutoSize = true, Anchor = AnchorStyles.Left };
+            var lblSecUnit = new Label { Text = "秒（默认 30，与原版一致）", AutoSize = true, Anchor = AnchorStyles.Left };
             table.Controls.Add(lblSec, 0, 1);
             table.Controls.Add(numSec, 1, 1);
             table.Controls.Add(lblSecUnit, 2, 1);
@@ -227,11 +231,12 @@ namespace MusicBeePlugin
             _libraryFiles = libraryFiles;
             WriteLine(Path.Combine(_dataRoot, "config.json"),
                 "{\n" +
+                "  \"configVersion\": " + ConfigVersion + ",\n" +
                 "  \"minPlaySeconds\": " + minSec + ",\n" +
                 "  \"pollIntervalMs\": " + TickMs + ",\n" +
                 "  \"sessionGapMinutes\": " + SessionGapMinutes + ",\n" +
                 "  \"libraryFiles\": " + libraryFiles + ",\n" +
-                "  \"comment\": \"minPlaySeconds：听完多少秒才算一次播放；libraryFiles：曲库文件数，用于算曲库覆盖率，0 表示不统计\"\n" +
+                "  \"comment\": \"minPlaySeconds：听满多少秒才算一次播放（默认 30，与原版一致；5~30 秒切走的记为 skipped 低权重记录）；libraryFiles：曲库文件数，用于算曲库覆盖率，0 表示不统计\"\n" +
                 "}");
         }
         public void Uninstall() { }
@@ -292,7 +297,7 @@ namespace MusicBeePlugin
                         AutoSize = false,
                         Bounds = new Rectangle(16, 16, 428, 34)
                     };
-                    var lblSec = new Label { Text = "少于多少秒不算一次播放：", AutoSize = true, Location = new Point(16, 62) };
+                    var lblSec = new Label { Text = "听满多少秒才算一次播放：", AutoSize = true, Location = new Point(16, 62) };
                     var numSec = new NumericUpDown
                     {
                         Bounds = new Rectangle(200, 58, 72, 24),
@@ -300,7 +305,7 @@ namespace MusicBeePlugin
                         Maximum = 300,
                         Value = Math.Max(0, Math.Min(300, _minPlayMs / 1000))
                     };
-                    var lblSecUnit = new Label { Text = "秒（0 = 全部记录）", AutoSize = true, Location = new Point(280, 62) };
+                    var lblSecUnit = new Label { Text = "秒（默认 30，5~30 秒切走只记“切走率”）", AutoSize = true, Location = new Point(280, 62) };
 
                     var lblLib = new Label { Text = "曲库文件数（算覆盖率用）：", AutoSize = true, Location = new Point(16, 96) };
                     var numLib = new NumericUpDown
@@ -468,8 +473,10 @@ namespace MusicBeePlugin
 
                 if (st == PlayState.Playing)
                 {
-                    if (delta > SeekThresholdMs) { _cur.SeekCount++; _cur.ListenedMs += TickMs; }
-                    else if (delta > 0) _cur.ListenedMs += delta;
+                    // 墙钟时长只在真正播放时累加，暂停时间单独记 → 等价于原版的“经过时间 - 暂停”
+                    _cur.WallMs += TickMs;
+                    if (delta > SeekThresholdMs) { _cur.SeekCount++; _cur.PositionMs += TickMs; }
+                    else if (delta > 0) _cur.PositionMs += delta;
                 }
                 else if (st == PlayState.Paused)
                 {
@@ -480,27 +487,117 @@ namespace MusicBeePlugin
                 _cur.EndPosMs = pos;
                 _lastPos = pos;
 
-                // 定期把长曲目的进度落盘，避免异常退出丢整首
-                if (_cur.ListenedMs - _lastFlushListened > 120000) PersistHeartbeat();
+                // 5 秒预写（原版的 FiveSecondRule）：先把这一首落盘，曲末再回填时长
+                if (!_cur.Prewritten && EffectiveMs(_cur) >= PrewriteMs) WriteProvisional(_cur);
             }
             catch (Exception ex) { Log("tick error: " + ex.Message); }
             finally { Monitor.Exit(_lock); }
         }
 
-        private long _lastFlushListened;
+        // ===================== 采样 =====================
+        // WinForms Timer 的 Tick 跑在创建它的线程的消息循环里，所以必须在 MusicBee 的 UI 线程上建。
+        // Initialise 不保证是 UI 线程（实测在那里建的 Timer 从来不 tick），改在启动通知里建。
+        private void EnsureTimer()
+        {
+            if (_timer != null) return;
+            try
+            {
+                _timer = new System.Windows.Forms.Timer { Interval = TickMs };
+                _timer.Tick += (s, e) => Tick(null);
+                if (SamplingEnabled) _timer.Start();
+                Log("timer started · interval=" + TickMs + "ms · sampling=" + SamplingEnabled);
+            }
+            catch (Exception ex) { Log("timer error: " + ex.Message); }
+        }
 
-        private void PersistHeartbeat()
+        // 有效时长 = 墙钟播放时长，按曲长截断（原版 CapPlayDuration 的口径）
+        private static long EffectiveMs(PlayRecord r)
+        {
+            long cap = r.DurationMs > 0 ? r.DurationMs : 3600000L;
+            long ms = r.WallMs;
+            return ms < 0 ? 0 : (ms > cap ? cap : ms);
+        }
+
+        private string PlaysFile(PlayRecord r)
+        {
+            return Path.Combine(_dataRoot, r.StartedAt.Year.ToString(), "plays.jsonl");
+        }
+
+        // 播满 5 秒先追加一条 provisional 记录；曲末 FlushCurrent 会按 playId 把这行改成正式记录
+        private void WriteProvisional(PlayRecord r)
         {
             try
             {
-                _lastFlushListened = _cur.ListenedMs;
-                WriteLine(Path.Combine(_dataRoot, "heartbeat.json"),
-                    "{\"file\":" + PlayRecord.Quote(_cur.File) +
-                    ",\"title\":" + PlayRecord.Quote(_cur.Title) +
-                    ",\"listenedMs\":" + _cur.ListenedMs +
-                    ",\"updatedAt\":" + PlayRecord.Quote(DateTime.Now.ToString("yyyy-MM-dd'T'HH:mm:ssK")) + "}");
+                r.Prewritten = true;
+                var snap = r.Clone();
+                snap.ListenedMs = EffectiveMs(r);
+                snap.Provisional = true;
+                snap.EndedAt = DateTime.Now;
+                snap.EndReason = "provisional";
+                string file = PlaysFile(snap);
+                Directory.CreateDirectory(Path.GetDirectoryName(file));
+                File.AppendAllText(file, snap.ToJson() + "\n", new UTF8Encoding(false));
             }
-            catch { }
+            catch (Exception ex) { Log("provisional error: " + ex.Message); }
+        }
+
+        // 只重写命中的那一行，其余行原样保留（JSONL 追加写的安全边界不动）
+        private static bool TryRewriteLine(string file, string playId, string json)
+        {
+            try
+            {
+                if (!File.Exists(file)) return false;
+                string key = "\"playId\":\"" + playId + "\"";
+                string[] lines = File.ReadAllLines(file, Encoding.UTF8);
+                bool hit = false;
+                for (int i = lines.Length - 1; i >= 0; i--)
+                {
+                    if (lines[i].IndexOf(key, StringComparison.Ordinal) >= 0) { lines[i] = json; hit = true; break; }
+                }
+                if (!hit) return false;
+                string tmp = file + ".tmp";
+                File.WriteAllText(tmp, string.Join("\n", lines) + "\n", new UTF8Encoding(false));
+                File.Copy(tmp, file, true);
+                try { File.Delete(tmp); } catch { }
+                return true;
+            }
+            catch { return false; }
+        }
+
+        // 启动时收拾上次崩溃留下的 provisional 记录：标成 crashed，避免它被当成一次正常播放
+        private void FinalizeStaleProvisional()
+        {
+            try
+            {
+                int fixedCount = 0;
+                foreach (string dir in Directory.GetDirectories(_dataRoot))
+                {
+                    string name = Path.GetFileName(dir);
+                    int y;
+                    if (!int.TryParse(name, out y)) continue;
+                    string file = Path.Combine(dir, "plays.jsonl");
+                    if (!File.Exists(file)) continue;
+
+                    string[] lines = File.ReadAllLines(file, Encoding.UTF8);
+                    bool changed = false;
+                    for (int i = 0; i < lines.Length; i++)
+                    {
+                        if (lines[i].IndexOf("\"provisional\":true", StringComparison.Ordinal) >= 0)
+                        {
+                            lines[i] = lines[i].Replace("\"provisional\":true", "\"provisional\":false,\"crashed\":true");
+                            changed = true;
+                            fixedCount++;
+                        }
+                    }
+                    if (!changed) continue;
+                    string tmp = file + ".tmp";
+                    File.WriteAllText(tmp, string.Join("\n", lines) + "\n", new UTF8Encoding(false));
+                    File.Copy(tmp, file, true);
+                    try { File.Delete(tmp); } catch { }
+                }
+                if (fixedCount > 0) Log("stale provisional records fixed: " + fixedCount);
+            }
+            catch (Exception ex) { Log("provisional cleanup error: " + ex.Message); }
         }
 
         private void BeginTrack(string url, int pos)
@@ -516,6 +613,7 @@ namespace MusicBeePlugin
             {
                 StartedAt = now,
                 SessionId = _sessionId,
+                PlayId = now.ToString("yyyyMMddHHmmssfff") + "-" + Guid.NewGuid().ToString("N").Substring(0, 8),
                 File = url,
                 StartPosMs = pos,
                 EndPosMs = pos,
@@ -528,7 +626,6 @@ namespace MusicBeePlugin
 
             _cur = r;
             _lastPos = pos;
-            _lastFlushListened = 0;
         }
 
         private void FlushCurrent(string reason)
@@ -540,17 +637,27 @@ namespace MusicBeePlugin
                 _cur = null;
                 r.EndedAt = DateTime.Now;
                 r.EndReason = reason;
+                r.ListenedMs = EffectiveMs(r);
+                r.Provisional = false;
 
-                if (r.ListenedMs < _minPlayMs)
+                // 与原版一致：不足 5 秒直接丢弃；5~30 秒记成“切走”（skipped），不计入播放次数
+                if (r.ListenedMs < PrewriteMs)
                 {
                     Log("skip " + r.ListenedMs + "ms  " + r.Artist + " - " + r.Title);
                     return;
                 }
+                if (r.ListenedMs < _minPlayMs) r.Skipped = true;
 
-                string dir = Path.Combine(_dataRoot, r.StartedAt.Year.ToString());
-                Directory.CreateDirectory(dir);
-                File.AppendAllText(Path.Combine(dir, "plays.jsonl"), r.ToJson() + "\n", new UTF8Encoding(false));
-                Log("record " + r.ListenedMs / 1000 + "s  " + r.Artist + " - " + r.Title + "  (" + reason + ")");
+                string file = PlaysFile(r);
+                Directory.CreateDirectory(Path.GetDirectoryName(file));
+                string json = r.ToJson();
+
+                // 已经预写过的，回填那一行；否则追加
+                if (!(r.Prewritten && TryRewriteLine(file, r.PlayId, json)))
+                    File.AppendAllText(file, json + "\n", new UTF8Encoding(false));
+
+                Log((r.Skipped ? "quick-skip " : "record ") + r.ListenedMs / 1000 + "s  " +
+                    r.Artist + " - " + r.Title + "  (" + reason + ")");
             }
             catch (Exception ex) { Log("flush error: " + ex.Message); }
         }
@@ -631,13 +738,24 @@ namespace MusicBeePlugin
                 if (m.Success) _minPlayMs = int.Parse(m.Groups[1].Value) * 1000;
                 Match m2 = Regex.Match(txt, "\"libraryFiles\"\\s*:\\s*(\\d+)");
                 if (m2.Success) _libraryFiles = int.Parse(m2.Groups[1].Value);
+                Match m3 = Regex.Match(txt, "\"configVersion\"\\s*:\\s*(\\d+)");
+                int ver = m3.Success ? int.Parse(m3.Groups[1].Value) : 1;
+
+                // 迁移：v1 的默认门槛是 5 秒，v2 起与原版对齐成 30 秒。
+                // 只有当用户没改过（仍是 5 秒）时才自动抬到 30，改过的不动。
+                if (ver < 2)
+                {
+                    if (_minPlayMs <= 5000) _minPlayMs = DefaultMinPlayMs;
+                    SaveConfig(_minPlayMs / 1000, _libraryFiles);
+                    Log("config migrated to v2 · minPlaySeconds=" + (_minPlayMs / 1000));
+                }
             }
             catch { }
         }
 
         // 报告脚本（Python + 模板 + cmd）编译进 DLL，首次运行自动解包到 <数据根>\report。
         // 这样别人装插件只需要一个 mb_MusicYearbook.dll，不用再手工拷脚本。
-        private const string ReportAssetsVersion = "4";
+        private const string ReportAssetsVersion = "5";
 
         private void EnsureReportAssets()
         {

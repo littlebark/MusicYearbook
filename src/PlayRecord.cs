@@ -13,6 +13,7 @@ namespace MusicBeePlugin
         public DateTime EndedAt;
         public string EndReason = "";
         public string SessionId = "";
+        public string PlayId = "";        // 一次播放的唯一 id，用于“5 秒预写 → 曲末回填”定位同一行
 
         // —— 曲目标识 ——
         public string File = "";
@@ -32,12 +33,25 @@ namespace MusicBeePlugin
 
         // —— 时长与行为 ——
         public long DurationMs;
-        public long ListenedMs;
+        public long WallMs;          // 墙钟播放时长（只在 Playing 时累加，= 原版的“经过时间 - 暂停”）
+        public long ListenedMs;      // 有效时长：min(WallMs, 曲长)，与原版 PlayDuration 对齐
+        public long PositionMs;      // 播放位置增量累加（我们多采的：真实走带了多少）
         public long PausedMs;
         public int StartPosMs;
         public int EndPosMs;
         public int SeekCount;
         public int MaxPosMs;
+
+        // —— 记录状态 ——
+        public bool Provisional;     // true = 播满 5 秒先落的临时记录，曲末会被回填
+        public bool Skipped;         // true = 播了 5~30 秒就切走，算“切走”不算一次播放
+        public bool Crashed;         // true = 上次异常退出留下的残缺记录
+        public bool Prewritten;      // 只是运行期标记：这一首是否已经预写过（不写进 JSON）
+
+        public PlayRecord Clone()
+        {
+            return (PlayRecord)MemberwiseClone();
+        }
 
         // —— 音频属性 ——
         public string Format = "";
@@ -70,6 +84,7 @@ namespace MusicBeePlugin
             Str(sb, "endedAt", Iso(EndedAt));
             Str(sb, "endReason", EndReason);
             Str(sb, "sessionId", SessionId);
+            Str(sb, "playId", PlayId);
             Str(sb, "file", File);
             Str(sb, "title", Title);
             Str(sb, "artist", Artist);
@@ -85,7 +100,9 @@ namespace MusicBeePlugin
             Str(sb, "trackNo", TrackNo);
             Str(sb, "discNo", DiscNo);
             Num(sb, "durationMs", DurationMs);
+            Num(sb, "wallMs", WallMs);
             Num(sb, "listenedMs", ListenedMs);
+            Num(sb, "positionMs", PositionMs);
             Num(sb, "completion", Completion);
             Num(sb, "pausedMs", PausedMs);
             Num(sb, "startPosMs", StartPosMs);
@@ -102,6 +119,9 @@ namespace MusicBeePlugin
             sb.Append("\"shuffle\":").Append(Shuffle ? "true" : "false").Append(',');
             Str(sb, "repeat", Repeat);
             Num(sb, "volume", Volume);
+            sb.Append("\"provisional\":").Append(Provisional ? "true" : "false").Append(',');
+            sb.Append("\"skipped\":").Append(Skipped ? "true" : "false").Append(',');
+            sb.Append("\"crashed\":").Append(Crashed ? "true" : "false").Append(',');
             // 去掉末尾逗号
             sb.Length -= 1;
             sb.Append('}');

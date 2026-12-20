@@ -122,7 +122,14 @@ def build_stats(rows, scope):
             r['Y'] = 0
         return r
 
-    rows = [parse(r) for r in rows]
+    parsed = [parse(r) for r in rows]
+    # 与原版口径一致：skipped（播了 5~30 秒就切走）不算一次播放，只用来算切走率；
+    # crashed（上次异常退出留下的残缺记录）也排除，避免把半首当成一首。
+    quick = [r for r in parsed if r.get('skipped') or r.get('crashed')]
+    rows = [r for r in parsed if not (r.get('skipped') or r.get('crashed'))]
+    attempts = len(parsed)
+    if not rows:
+        return None
     plays = len(rows)
     seconds = sum(r['dur'] for r in rows)
     hours = seconds / 3600.0
@@ -224,7 +231,7 @@ def build_stats(rows, scope):
     completions = [r['C'] for r in rows]
     full = sum(1 for c in completions if c >= 0.9)
     heavy = sum(1 for c in completions if c >= 0.5)
-    skipped = sum(1 for c in completions if 0 < c < 0.3)
+    skipped = len(quick) + sum(1 for c in completions if 0 < c < 0.3)
     modes = Counter(r['MODE'] for r in rows)
     fmts = Counter((r.get('format') or '未知').upper() for r in rows if r.get('format'))
     sh = sum(1 for r in rows if r.get('shuffle'))
@@ -358,9 +365,9 @@ def build_stats(rows, scope):
     if full / plays >= 0.6:
         keywords.append({'k': '整首派', 'd': '完整听完的比例 %s%%，你很少半途切歌'
                                                 % round(full / plays * 100, 1)})
-    elif skipped / plays >= 0.15:
+    elif skipped / max(1, attempts) >= 0.15:
         keywords.append({'k': '快切手', 'd': '有 %s%% 的播放不到三成就被切走，你在挑歌上很果断'
-                                                % round(skipped / plays * 100, 1)})
+                                                % round(skipped / max(1, attempts) * 100, 1)})
     rep = modes.get('单曲循环', 0)
     if rep / plays >= 0.1:
         keywords.append({'k': '单曲循环体质', 'd': '%d 次播放是单曲循环，占 %s%%'
@@ -438,7 +445,9 @@ def build_stats(rows, scope):
             'avg': round(sum(completions) / max(1, len(completions)) * 100, 1),
             'full_share': round(full / plays * 100, 1),
             'half_share': round(heavy / plays * 100, 1),
-            'skip_share': round(skipped / plays * 100, 1),
+            'skip_share': round(skipped / max(1, attempts) * 100, 1),
+            'quick_skips': len(quick),
+            'attempts': attempts,
         },
         'modes': [{'name': k, 'plays': v, 'share': round(v / plays * 100, 1)}
                   for k, v in modes.most_common()],
