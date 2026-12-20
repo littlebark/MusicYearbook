@@ -7,3 +7,8 @@ __pycache__/
 
 # 本地环境
 report/python.txt
+
+# 个人调试产物（本地库维护用，不进版本库）
+tools/_*.jpg
+tools/cover_audit.*
+tools/fix_artwork_refs.py
