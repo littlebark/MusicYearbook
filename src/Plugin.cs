@@ -69,9 +69,9 @@ namespace MusicBeePlugin
             _about.MinInterfaceVersion = MinInterfaceVersion;
             _about.MinApiRevision = MinApiRevision;
             _about.ReceiveNotifications = ReceiveNotificationFlags.StartupOnly | ReceiveNotificationFlags.PlayerEvents;
-            // MusicBee 3.7 的内嵌配置面板通道在我们的插件上必抛 NullReferenceException
-            // （即使面板里只有一个 Label），把高度设为 0 走“无内嵌面板”路线，
-            // 设置改为 Tools 菜单里的独立窗口。
+            // 内嵌配置面板高度（MusicBee 会据此在“首选项 → 插件”里给我们一块区域）。
+            // 早前的 NullReferenceException 根因是 Configure 返回类型写成了 void，
+            // 不是面板高度，所以这里保持 150，正常显示内嵌设置面板。
             _about.ConfigurationPanelHeight = 150;
 
             try
@@ -88,6 +88,11 @@ namespace MusicBeePlugin
                 if (SamplingEnabled) _timer.Start();
             }
             catch (Exception ex) { Log("init error: " + ex); }
+
+            // 关键：菜单要在 Initialise 里注册（等日志就绪后再做，保证日志顺序可读），
+            // 路径必须用 MusicBee 内部的 "mnuTools"；写成 "Tools/..." 时 MB_AddMenuItem
+            // 会返回一个对象但不会挂到菜单上（官方示例和 MusicBee Wrapped 都用 mnuTools）。
+            AddMenuItems();
 
             return _about;
         }
@@ -247,13 +252,23 @@ namespace MusicBeePlugin
             if (_menuAdded) return;
             try
             {
-                _menuYear = _api.MB_AddMenuItem("Tools/听歌年鉴 - 本年报告", "", (s, e) => OpenReport(false));
-                _menuAll = _api.MB_AddMenuItem("Tools/听歌年鉴 - 历年报告", "", (s, e) => OpenReport(true));
-                _menuCfg = _api.MB_AddMenuItem("Tools/听歌年鉴 - 设置…", "", (s, e) => ShowSettingsDialog());
+                _menuYear = _api.MB_AddMenuItem("mnuTools/听歌年鉴 - 生成本年报告", "", (s, e) => OpenReport(false));
+                _menuAll = _api.MB_AddMenuItem("mnuTools/听歌年鉴 - 生成历年报告", "", (s, e) => OpenReport(true));
+                _menuCfg = _api.MB_AddMenuItem("mnuTools/听歌年鉴 - 设置…", "", (s, e) => ShowSettingsDialog());
                 _menuAdded = _menuYear != null;
                 Log("menu items added: " + _menuAdded);
             }
             catch (Exception ex) { Log("menu error: " + ex.Message); }
+
+            // 注册成 MusicBee 命令：可在「首选项 → 快捷键」绑定热键，
+            // 也可在「配置工具栏」里拖到主工具栏，变成一个一键生成报告的按钮。
+            try
+            {
+                _api.MB_RegisterCommand("听歌年鉴：生成本年报告", (s, e) => OpenReport(false));
+                _api.MB_RegisterCommand("听歌年鉴：生成历年报告", (s, e) => OpenReport(true));
+                Log("commands registered");
+            }
+            catch (Exception ex) { Log("register command error: " + ex.Message); }
         }
 
         private void ShowSettingsDialog()
@@ -323,39 +338,68 @@ namespace MusicBeePlugin
 
         private void OpenReport(bool allYears)
         {
+            string arg = allYears ? "all" : DateTime.Now.Year.ToString();
             try
             {
                 string shim = Path.Combine(_dataRoot, "report", "build_report.cmd");
                 if (!File.Exists(shim))
                 {
                     MessageBox.Show("未找到报告生成脚本：\n" + shim +
-                                    "\n\n请先运行项目里的 build.ps1 部署 report 目录。",
+                                    "\n\n请先把项目里的 report 目录部署到数据目录。",
                                     "听歌年鉴", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
 
-                string arg = allYears ? "all" : DateTime.Now.Year.ToString();
-                var psi = new ProcessStartInfo
-                {
-                    FileName = shim,
-                    Arguments = arg,
-                    WorkingDirectory = Path.Combine(_dataRoot, "report"),
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardError = true
-                };
-                using (var p = Process.Start(psi))
-                {
-                    string err = p.StandardError.ReadToEnd();
-                    p.WaitForExit(60000);
-                    Log("report(" + arg + ") exit=" + p.ExitCode + (string.IsNullOrEmpty(err) ? "" : " err=" + err));
-                }
+                Log("report start: " + arg);
 
-                string html = Path.Combine(_dataRoot, "report", "out", allYears ? "all-years.html" : (arg + ".html"));
-                if (File.Exists(html)) Process.Start(new ProcessStartInfo(html) { UseShellExecute = true });
-                else
-                    MessageBox.Show("报告未生成，详情见 " + Path.Combine(_dataRoot, "plugin.log"),
-                                    "听歌年鉴", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                // 后台生成，不阻塞 MusicBee 界面；生成完再打开浏览器
+                var th = new Thread(() =>
+                {
+                    try
+                    {
+                        var psi = new ProcessStartInfo
+                        {
+                            FileName = shim,
+                            Arguments = arg,
+                            WorkingDirectory = Path.Combine(_dataRoot, "report"),
+                            UseShellExecute = false,
+                            CreateNoWindow = true,
+                            RedirectStandardOutput = true,
+                            RedirectStandardError = true
+                        };
+                        string outText, errText;
+                        using (var p = Process.Start(psi))
+                        {
+                            outText = p.StandardOutput.ReadToEnd();
+                            errText = p.StandardError.ReadToEnd();
+                            p.WaitForExit(180000);
+                            Log("report(" + arg + ") exit=" + p.ExitCode +
+                                (string.IsNullOrEmpty(outText) ? "" : " out=" + outText.Trim()) +
+                                (string.IsNullOrEmpty(errText) ? "" : " err=" + errText.Trim()));
+                        }
+
+                        string html = Path.Combine(_dataRoot, "report", "out",
+                                                   allYears ? "all-years.html" : (arg + ".html"));
+                        if (File.Exists(html))
+                        {
+                            Process.Start(new ProcessStartInfo(html) { UseShellExecute = true });
+                            Log("report opened: " + html);
+                        }
+                        else
+                        {
+                            MessageBox.Show("报告没有生成出来，详情见：\n" + _logPath,
+                                            "听歌年鉴", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Log("report thread error: " + ex);
+                        MessageBox.Show("生成报告失败：" + ex.Message, "听歌年鉴");
+                    }
+                });
+                th.IsBackground = true;
+                th.SetApartmentState(ApartmentState.STA);
+                th.Start();
             }
             catch (Exception ex)
             {

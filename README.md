@@ -15,11 +15,45 @@
 | 功能 | 说明 |
 | --- | --- |
 | 自动记录 | 播放中每秒采样，切歌/关闭时落盘；听完不足 5 秒的跳过（可在 `config.json` 改） |
-| 工具菜单 | `工具 → 听歌年鉴 - 本年报告` / `听歌年鉴 - 历年报告`，点开自动生成并打开中文 HTML 报告 |
-| 中文报告 | 单文件 HTML、离线可看、无外链 |
+| 工具菜单 | `工具 → 听歌年鉴 - 生成本年报告` / `听歌年鉴 - 生成历年报告`，点一下后台统计并自动用默认浏览器打开中文 HTML 报告 |
+| 中文报告 | 单文件 HTML、离线可看、无外链，14 个区块（见下） |
 | 首选项内嵌面板 | `首选项 → 插件 → 听歌年鉴` 里直接改记录门槛 / 曲库文件数，另可一键打开数据目录 |
 | 工具菜单设置 | `工具 → 听歌年鉴 - 设置…` 也能弹出同样的独立设置窗口 |
-| 历史导入 | 已把 Wrapped 的 3,395 条 XML 历史转成 JSONL 写入 2026 年文件 |
+| 快捷键 / 工具栏 | 另外注册了 `听歌年鉴：生成本年报告` / `生成历年报告` 两个命令，可在 `首选项 → 快捷键` 绑热键，也可在 `首选项 → 布局(1) → 工具列按钮 → 自定义布局...` 里拖成工具栏按钮 |
+| 历史导入 | `tools\import_wrapped_xml.py` 把 Wrapped 的 XML 历史转成 JSONL（幂等，已导入 2026 年 3,396 条） |
+
+## 报告 v2 有哪些维度
+
+`report\build_report.py` 在 v1 之上补齐了这些（全部数据驱动，改版式只动 `template.html`）：
+
+| 区块 | 数据来源 | 说明 |
+| --- | --- | --- |
+| 听歌年历热力图 | PlayedAt 按天聚合 | 12×31 格，深浅=当天播放量（非法日期用 -1 占位保证对齐） |
+| 每月谁在唱 | 月份 × Artist | 每月 TOP1 歌手 + TOP3，全年歌手更替时间线 |
+| 年度单曲 + 初遇表 | FileUrl + PlayedAt 分组 | TOP12 曲目的初遇日期/季节/陪伴天数/首次时间 |
+| 深夜明细 | PlayedAt 小时 | 0–6 点归到前一晚，列出 TOP5 夜晚的逐首时间与歌名 |
+| 一周情绪 | weekday | 周一到周日 7 张卡：播放数/小时/主导曲风/完成度 |
+| 音乐年龄 | Year 加权 | 按播放时长加权平均发行年 → “你的音乐年龄” |
+| 新发行占比 | Year == 报告年 | 今年追新还是怀旧 |
+| 播放模式 | ListeningMode | 顺序 / 列表循环 / 单曲循环 归一后占比 |
+| 完整率 / 跳过率 | PlayDuration vs Duration | 完整听完、切走各占多少 |
+| 年度关键词 | 上述统计 | 规则生成标签：旧时光收藏家 / 夜行听众 / 晚八点档 / 整首派 / 快切手 / 单曲循环体质 … |
+| 其它 | — | 年度歌手巅峰月、最猛一天、连续天数、最长一口气、上下半年对比、TOP20 |
+
+## 已修复：工具菜单里看不到我们的菜单项
+
+现象：`MB_AddMenuItem("Tools/听歌年鉴 - …")` 返回非 null、日志也写 `menu items added: True`，但
+`工具` 菜单里只有 Wrapped 的两项，我们三项完全不出现（中文名、英文名都一样）。
+
+根因：**菜单路径要用 MusicBee 内部的菜单 id `mnuTools`，不是显示名 `Tools`**，而且要在 `Initialise`
+里注册（不是等 `PluginStartup` 通知）。参照 MusicBeeWrapped 的写法：`MB_AddMenuItem("mnuTools/…")`。
+写成 `Tools/…` 时 MusicBee 会返回一个包装对象、但不把它挂进菜单，所以“看起来成功、实际不显示”。
+
+真机验证（2026-12-20，MusicBee 3.7 / api 58）：`工具` 菜单出现 `听歌年鉴 - 生成本年报告` /
+`生成历年报告` / `设置…` 三项；点第一项 → `plugin.log` 依次 `report start: 2026` →
+`report(2026) exit=0 out=…（3396 次播放 / 216.1 小时 / 88 位歌手）` → `report opened: …2026.html`；
+`首选项 → 快捷键` 搜索“听歌年鉴”能看到两个命令。
+
 
 ## 已修复：首选项插件页 / 设置窗口的空引用异常
 
@@ -87,7 +121,21 @@ Y:\PortableApps\MusicBee\AppData\MusicYearbook\
 
 插件只负责调 `report\build_report.cmd <year|all>`，真正的统计在 Python 里做：读当年的 `plays.jsonl` → 算指标 → 把 JSON 塞进 `template.html` 的占位符 → 写 `out\<year>.html`。这样改版式不用重编 DLL，改 `template.html` 就行。
 
-需要 Python 3（报告侧只用到标准库，装了 `opencc` 会顺带做简繁归一）。shim 默认用豆包沙箱里的 Python，你可以往 `report\python.txt` 里写自己的解释器路径覆盖。
+需要 Python 3（报告侧只用到标准库，装了 `opencc` 会顺带做简繁归一）。`build_report.cmd` 依次尝试
+`py -3`（本机 Python 3.13）、`python`、`report\python.txt` 里写的解释器、最后才回落到旧沙箱解释器。
+**注意 `.cmd` 必须是 CRLF 换行**，用 LF 保存会让 cmd 把行拆错。
+
+## 导入 MusicBeeWrapped 的历史数据
+
+```powershell
+py -3 tools\import_wrapped_xml.py --data-root "Y:\PortableApps\MusicBee\AppData\MusicYearbook" --dry-run
+py -3 tools\import_wrapped_xml.py --data-root "Y:\PortableApps\MusicBee\AppData\MusicYearbook"
+```
+
+默认从 `%AppData%\MusicBee\Plugins\MusicBeeWrapped\<年>\play_history.xml` 读，按 `(playedAt, 文件名)` 去重，
+另外把“同一文件开始时间相差 ≤5 秒”视为同一场播放再合并一次，所以可以反复执行（幂等）。
+本机结果：XML 3,396 条 → 去重后 3,394 条，与插件自己采到的记录合并后 2026 年共 **3,396 条**，再跑 dry-run 显示“新增 0 条”。
+
 
 ## 与 MusicBeeWrapped 同时装会怎样
 
@@ -96,7 +144,9 @@ Y:\PortableApps\MusicBee\AppData\MusicYearbook\
 ## 路线图
 
 - [x] 采集器：多字段、JSONL、便携目录、工具菜单
-- [x] 报告管线：读 JSONL → 中文 HTML（复用 v1 版式）
-- [ ] 报告 v2：把新增维度做成版面（完成度、场次、音质、随机/循环、四季、周末比）
+- [x] 报告管线：读 JSONL → 中文 HTML
+- [x] 报告 v2：热力图、月度歌手、初遇/陪伴、深夜明细、周情绪、音乐年龄、新发行、播放模式、完整率、关键词
+- [x] 一键生成：菜单/快捷键触发，后台跑 Python，自动用默认浏览器打开本地 html
 - [ ] 历年报告：真正的「合订本」版式（每年一页 + 全期总览）
 - [ ] 曲库回填：用 `Library_QueryFiles` 给旧记录补 durationMs / 标签
+- [ ] 音乐颜色 / 封面墙（需要读 APIC，用户暂缓）
