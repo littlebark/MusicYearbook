@@ -117,6 +117,25 @@ Y:\PortableApps\MusicBee\AppData\MusicYearbook\
 └─ report\out\      报告输出
 ```
 
+## 别人装了怎么用（零配置）
+
+发布物就是**一个文件** `mb_MusicYearbook.dll`，丢进 `MusicBee\Plugins\`，重启 MusicBee 即可：
+
+- **不用改任何配置**。数据目录按 DLL 所在位置自动推断（便携版 → `<安装目录>\AppData\MusicYearbook`），
+  非便携版走 MusicBee 自己的 `Setting_GetPersistentStoragePath()`（一般是 `%AppData%\MusicBee\MusicYearbook`）。
+- **报告脚本自带**。`build_report.py` / `template.html` / `build_report.cmd` 以嵌入资源的形式编译进 DLL，
+  插件启动时解包到 `<数据根>\report`，版本号变了就重新解包；用户不需要手工拷脚本。
+- **菜单、快捷键、工具栏**都不需要手工注册，装完 `工具 → 听歌年鉴 - …` 就在那里。
+- **唯一的前置条件**：生成报告需要系统里有 Python 3（python.org 安装包勾选 “Add python to PATH” 即可）。
+  `.cmd` 会依次尝试 `py -3` / `python` / `python3` / `%LOCALAPPDATA%\Programs\Python\Python3*` / `%ProgramFiles%\Python3*`；
+  都找不到时插件弹窗提示，并允许把解释器路径写进 `<数据根>\report\python.txt` 手动指定。
+  没装 Python 时插件**照样正常记录播放**，只是点“生成报告”会提示缺 Python。
+- **可选配置**：`首选项 → 插件 → 听歌年鉴` 或 `工具 → 听歌年鉴 - 设置…`，能改“少于多少秒不算一次播放”（默认 5 秒）
+  和“曲库文件数”（默认 0 = 不计覆盖率，只影响报告里的覆盖率数字）。
+- 卸载：删 DLL，可选删 `<数据根>`。
+
+首次点“生成报告”但还没听过歌时，会弹「今年还没有记录到播放」而不是报错（`build_report.py` 返回 9002）。
+
 ## 报告怎么生成
 
 插件只负责调 `report\build_report.cmd <year|all>`，真正的统计在 Python 里做：读当年的 `plays.jsonl` → 算指标 → 把 JSON 塞进 `template.html` 的占位符 → 写 `out\<year>.html`。这样改版式不用重编 DLL，改 `template.html` 就行。
@@ -125,7 +144,10 @@ Y:\PortableApps\MusicBee\AppData\MusicYearbook\
 `py -3`（本机 Python 3.13）、`python`、`report\python.txt` 里写的解释器、最后才回落到旧沙箱解释器。
 **注意 `.cmd` 必须是 CRLF 换行**，用 LF 保存会让 cmd 把行拆错。
 
-## 导入 MusicBeeWrapped 的历史数据
+## 导入 MusicBeeWrapped 的历史数据（可选、一次性、只对我这台机器有意义）
+
+> 注意：这一步**不是插件运行时会做的事**。插件本身就是从零开始记录、只用 `plays.jsonl` 出报告；
+> 这个脚本只是把「我从 Wrapped 换过来之前那几年它记的历史」搬进我们的 JSONL，属于迁移工具，别人不需要跑。
 
 ```powershell
 py -3 tools\import_wrapped_xml.py --data-root "Y:\PortableApps\MusicBee\AppData\MusicYearbook" --dry-run

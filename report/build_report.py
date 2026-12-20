@@ -454,12 +454,16 @@ def build_stats(rows, scope):
 
 
 def main():
+    try:                                    # 插件是用 UTF-8 读我们的输出的，这里统一一下
+        sys.stdout.reconfigure(encoding='utf-8')
+    except Exception:
+        pass
     args = [a for a in sys.argv[1:] if not a.startswith('--')]
     scope = (args[0] if args else str(dt.date.today().year)).strip().lower()
     rows = load(scope)
     if not rows:
         print('[MusicYearbook] 没有找到数据：' + scope + ' 的 plays.jsonl 为空或不存在')
-        return 1
+        return 9002
 
     stats = build_stats(rows, scope)
     tpl = open(os.path.join(HERE, 'template.html'), encoding='utf-8').read()

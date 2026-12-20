@@ -23,6 +23,9 @@ if (-not $Deploy -or $Build) {
     Write-Host '编译中...' -ForegroundColor Cyan
     & $Csc /nologo /target:library /out:$Dll /optimize+ `
         /r:System.Windows.Forms.dll /r:System.Drawing.dll `
+        "/resource:$(Join-Path $Root 'report\build_report.py'),MusicYearbook.build_report.py" `
+        "/resource:$(Join-Path $Root 'report\template.html'),MusicYearbook.template.html" `
+        "/resource:$(Join-Path $Root 'report\build_report.cmd'),MusicYearbook.build_report.cmd" `
         (Join-Path $Src 'MusicBeeInterface.cs') (Join-Path $Src 'PlayRecord.cs') (Join-Path $Src 'Plugin.cs')
     if ($LASTEXITCODE -ne 0) { throw '编译失败' }
     Write-Host ('编译完成 ' + (Get-Item $Dll).Length + ' bytes') -ForegroundColor Green
@@ -33,8 +36,8 @@ if (-not $Build -or $Deploy) {
     $plugins = Join-Path $MusicBeeDir 'Plugins'
     $root = Join-Path $MusicBeeDir 'AppData\MusicYearbook'
     Copy-Item $Dll (Join-Path $plugins 'mb_MusicYearbook.dll') -Force
-    New-Item -ItemType Directory -Force -Path (Join-Path $root 'report\out') | Out-Null
-    Copy-Item (Join-Path $Root 'report\*') (Join-Path $root 'report') -Recurse -Force
+    # 报告脚本（build_report.py / template.html / build_report.cmd）已经编译进 DLL，
+    # 插件启动时会自动解包到 AppData\MusicYearbook\report，这里不再单独拷贝。
     Write-Host '已部署到' $MusicBeeDir -ForegroundColor Green
     Write-Host '数据目录：' $root
     Write-Host '提示：新版插件需重启 MusicBee 才会加载。'

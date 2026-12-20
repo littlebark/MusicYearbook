@@ -80,6 +80,7 @@ namespace MusicBeePlugin
                 Directory.CreateDirectory(_dataRoot);
                 _logPath = Path.Combine(_dataRoot, "plugin.log");
                 EnsureConfig();
+                EnsureReportAssets();
                 Log("loaded · musicbee " + _api.MusicBeeVersion + " · api " + _api.ApiRevision + " · data=" + _dataRoot);
                 // 必须用 WinForms 定时器：它的 Tick 在 MusicBee 的 UI 线程上跑，
                 // 这样所有 MusicBee API 调用都在 UI 线程，跨线程调 API 会让 MusicBee 内部空引用崩溃。
@@ -342,10 +343,10 @@ namespace MusicBeePlugin
             try
             {
                 string shim = Path.Combine(_dataRoot, "report", "build_report.cmd");
+                if (!File.Exists(shim)) EnsureReportAssets();
                 if (!File.Exists(shim))
                 {
-                    MessageBox.Show("未找到报告生成脚本：\n" + shim +
-                                    "\n\n请先把项目里的 report 目录部署到数据目录。",
+                    MessageBox.Show("报告脚本缺失，且无法从插件里解包：\n" + shim,
                                     "听歌年鉴", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
@@ -365,17 +366,42 @@ namespace MusicBeePlugin
                             UseShellExecute = false,
                             CreateNoWindow = true,
                             RedirectStandardOutput = true,
-                            RedirectStandardError = true
+                            RedirectStandardError = true,
+                            StandardOutputEncoding = Encoding.UTF8,
+                            StandardErrorEncoding = Encoding.UTF8
                         };
                         string outText, errText;
+                        int code;
                         using (var p = Process.Start(psi))
                         {
                             outText = p.StandardOutput.ReadToEnd();
                             errText = p.StandardError.ReadToEnd();
                             p.WaitForExit(180000);
-                            Log("report(" + arg + ") exit=" + p.ExitCode +
+                            code = p.ExitCode;
+                            Log("report(" + arg + ") exit=" + code +
                                 (string.IsNullOrEmpty(outText) ? "" : " out=" + outText.Trim()) +
                                 (string.IsNullOrEmpty(errText) ? "" : " err=" + errText.Trim()));
+                        }
+
+                        if (code == 9001)
+                        {
+                            MessageBox.Show(
+                                "没找到 Python 3，报告需要它来统计。\n\n" +
+                                "装好 Python 3（python.org，安装时勾选 “Add python to PATH”）后重试即可；\n" +
+                                "已经装在其他位置的话，把解释器的完整路径写进：\n" +
+                                Path.Combine(_dataRoot, "report", "python.txt"),
+                                "听歌年鉴 · 缺少 Python", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                            return;
+                        }
+
+                        if (code == 9002)
+                        {
+                            MessageBox.Show(
+                                allYears
+                                    ? "还没有记录到任何播放。\n\n先去听几首歌，再来生成年鉴吧。"
+                                    : "今年还没有记录到播放。\n\n听完几首再来，或者改成生成历年报告看看以前的记录。",
+                                "听歌年鉴 · 暂无数据", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                            return;
                         }
 
                         string html = Path.Combine(_dataRoot, "report", "out",
@@ -607,6 +633,44 @@ namespace MusicBeePlugin
                 if (m2.Success) _libraryFiles = int.Parse(m2.Groups[1].Value);
             }
             catch { }
+        }
+
+        // 报告脚本（Python + 模板 + cmd）编译进 DLL，首次运行自动解包到 <数据根>\report。
+        // 这样别人装插件只需要一个 mb_MusicYearbook.dll，不用再手工拷脚本。
+        private const string ReportAssetsVersion = "4";
+
+        private void EnsureReportAssets()
+        {
+            try
+            {
+                string dir = Path.Combine(_dataRoot, "report");
+                string stamp = Path.Combine(dir, ".assets_version");
+                string cur = File.Exists(stamp) ? File.ReadAllText(stamp).Trim() : "";
+                if (cur == ReportAssetsVersion &&
+                    File.Exists(Path.Combine(dir, "build_report.py")) &&
+                    File.Exists(Path.Combine(dir, "template.html")) &&
+                    File.Exists(Path.Combine(dir, "build_report.cmd")))
+                    return;
+
+                Directory.CreateDirectory(Path.Combine(dir, "out"));
+                ExtractResource("MusicYearbook.build_report.py", Path.Combine(dir, "build_report.py"));
+                ExtractResource("MusicYearbook.template.html", Path.Combine(dir, "template.html"));
+                ExtractResource("MusicYearbook.build_report.cmd", Path.Combine(dir, "build_report.cmd"));
+                WriteLine(stamp, ReportAssetsVersion);
+                Log("report assets unpacked · version " + ReportAssetsVersion);
+            }
+            catch (Exception ex) { Log("report assets error: " + ex.Message); }
+        }
+
+        private static void ExtractResource(string name, string target)
+        {
+            var asm = Assembly.GetExecutingAssembly();
+            using (Stream s = asm.GetManifestResourceStream(name))
+            {
+                if (s == null) return;
+                using (var fs = new FileStream(target, FileMode.Create, FileAccess.Write))
+                    s.CopyTo(fs);
+            }
         }
 
         private static void WriteLine(string path, string text)
