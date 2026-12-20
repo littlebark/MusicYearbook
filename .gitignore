@@ -1,0 +1,9 @@
+# 编译产物
+dist/
+report/out/
+
+# Python
+__pycache__/
+
+# 本地环境
+report/python.txt

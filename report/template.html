@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>2026 · 我的听歌报告</title>
+<style>
+  :root{
+    --bg:#05060f;
+    --ink:#eef0ff;
+    --muted:#9aa0c8;
+    --dim:#6b719a;
+    --a1:#7f5bff;
+    --a2:#46e0ff;
+    --a3:#ff5fa2;
+    --card:rgba(255,255,255,.045);
+    --line:rgba(255,255,255,.10);
+    --font:"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans SC",system-ui,-apple-system,"Segoe UI",sans-serif;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html{scroll-behavior:smooth}
+  body{
+    background:var(--bg);color:var(--ink);font-family:var(--font);
+    -webkit-font-smoothing:antialiased;overflow-x:hidden;line-height:1.6;
+  }
+  /* 背景光晕 + 星尘 */
+  .bg{position:fixed;inset:0;z-index:0;pointer-events:none;overflow:hidden}
+  .bg::before,.bg::after{content:"";position:absolute;border-radius:50%;filter:blur(90px);opacity:.55}
+  .bg::before{width:70vw;height:70vw;left:-22vw;top:-18vw;background:radial-gradient(circle,rgba(110,70,255,.55),transparent 65%)}
+  .bg::after{width:65vw;height:65vw;right:-20vw;bottom:-25vw;background:radial-gradient(circle,rgba(0,190,255,.35),transparent 65%)}
+  .stars{position:absolute;inset:0;
+    background-image:radial-gradient(1.4px 1.4px at 20% 30%,rgba(255,255,255,.65),transparent),
+                     radial-gradient(1.2px 1.2px at 70% 12%,rgba(255,255,255,.45),transparent),
+                     radial-gradient(1.6px 1.6px at 82% 62%,rgba(255,255,255,.5),transparent),
+                     radial-gradient(1.2px 1.2px at 34% 78%,rgba(255,255,255,.4),transparent),
+                     radial-gradient(1.3px 1.3px at 55% 45%,rgba(255,255,255,.35),transparent),
+                     radial-gradient(1.1px 1.1px at 12% 60%,rgba(255,255,255,.4),transparent),
+                     radial-gradient(1.5px 1.5px at 90% 25%,rgba(255,255,255,.45),transparent);
+    animation:twinkle 6s ease-in-out infinite alternate}
+  @keyframes twinkle{from{opacity:.35}to{opacity:.9}}
+
+  .progress{position:fixed;top:0;left:0;height:2px;width:0;z-index:99;
+    background:linear-gradient(90deg,var(--a1),var(--a2),var(--a3));box-shadow:0 0 12px rgba(120,90,255,.8)}
+  .brand{position:fixed;right:22px;bottom:18px;z-index:60;font-size:11px;letter-spacing:.18em;
+    color:rgba(255,255,255,.34);text-transform:uppercase}
+
+  main{position:relative;z-index:1}
+  section{position:relative;padding:min(13vh,120px) 7vw;max-width:1120px;margin:0 auto}
+  .screen{min-height:100vh;display:flex;flex-direction:column;justify-content:center}
+
+  .kicker{font-size:12px;letter-spacing:.32em;color:var(--a2);text-transform:uppercase;margin-bottom:18px}
+  h2{font-size:clamp(24px,3.4vw,40px);line-height:1.25;font-weight:800;letter-spacing:.01em}
+  h2 .hl{background:linear-gradient(100deg,var(--a2),#b79bff 55%,var(--a3));-webkit-background-clip:text;background-clip:text;color:transparent}
+  .lead{color:var(--muted);font-size:clamp(14px,1.35vw,17px);margin-top:14px;max-width:46em}
+  .tiny{font-size:12px;color:var(--dim);letter-spacing:.06em}
+
+  /* ===== 封面 ===== */
+  .cover{align-items:center;text-align:center;gap:0}
+  .disc{width:min(46vw,290px);aspect-ratio:1;border-radius:50%;position:relative;margin-bottom:34px;
+    background:conic-gradient(from 0deg,#141326,#23214a,#0e0d1c,#2a2352,#141326);
+    box-shadow:0 30px 90px rgba(90,60,220,.45),inset 0 0 0 1px rgba(255,255,255,.08);
+    animation:spin 18s linear infinite}
+  .disc::after{content:"";position:absolute;inset:34%;border-radius:50%;
+    background:radial-gradient(circle at 35% 30%,#ffd9ec,#8f6bff 45%,#3c2c86 100%);
+    box-shadow:inset 0 0 24px rgba(0,0,0,.5)}
+  .disc::before{content:"";position:absolute;inset:47%;border-radius:50%;background:var(--bg);z-index:2}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .cover .year{font-size:clamp(56px,11vw,132px);font-weight:900;letter-spacing:.02em;line-height:1;
+    background:linear-gradient(120deg,#fff,#b8a6ff 45%,#69e6ff);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .cover h1{font-size:clamp(20px,3vw,34px);font-weight:800;margin-top:10px;letter-spacing:.24em}
+  .cover .sub{margin-top:22px;color:var(--muted);font-size:clamp(13px,1.4vw,16px)}
+  .cover .meta{margin-top:38px;display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
+  .chip{border:1px solid var(--line);background:var(--card);border-radius:999px;padding:7px 15px;font-size:12px;color:#c6cbf0}
+  .scrollhint{margin-top:46px;font-size:12px;color:var(--dim);letter-spacing:.24em}
+  .scrollhint span{display:block;width:1px;height:44px;margin:14px auto 0;background:linear-gradient(var(--a2),transparent);animation:drop 1.8s infinite}
+  @keyframes drop{0%{opacity:0;transform:scaleY(.2)}50%{opacity:1}100%{opacity:0;transform:scaleY(1)}}
+
+  /* ===== 大数字 ===== */
+  .grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-top:44px}
+  .stat{border:1px solid var(--line);background:var(--card);border-radius:20px;padding:24px 18px;backdrop-filter:blur(8px)}
+  .stat .n{font-size:clamp(28px,4.2vw,50px);font-weight:900;line-height:1.05;
+    background:linear-gradient(160deg,#fff,#a99bff);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .stat .u{font-size:0.42em;font-weight:600;color:#cfd3f5;margin-left:2px;-webkit-text-fill-color:#cfd3f5}
+  .stat .l{color:var(--muted);font-size:13px;margin-top:8px}
+  @media(max-width:760px){.grid4{grid-template-columns:repeat(2,1fr)}}
+
+  /* ===== 卡片 ===== */
+  .panel{border:1px solid var(--line);background:var(--card);border-radius:26px;padding:clamp(22px,3vw,38px);
+    backdrop-filter:blur(10px);margin-top:34px;position:relative;overflow:hidden}
+  .panel .glow{position:absolute;width:320px;height:320px;border-radius:50%;filter:blur(70px);opacity:.4;right:-70px;top:-90px;
+    background:radial-gradient(circle,var(--a1),transparent 70%)}
+  .crown{font-size:clamp(38px,7vw,84px);font-weight:900;letter-spacing:.02em;line-height:1.1}
+  .row{display:flex;justify-content:space-between;align-items:baseline;gap:16px}
+  .num-big{font-size:clamp(30px,4.6vw,54px);font-weight:900;background:linear-gradient(120deg,#fff,#7fe6ff);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .split{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:30px}
+  @media(max-width:760px){.split{grid-template-columns:1fr}}
+
+  /* ===== 柱状图 ===== */
+  .chart{display:flex;align-items:flex-end;gap:clamp(4px,1.1vw,14px);height:clamp(180px,26vh,260px);margin-top:34px}
+  .bar{flex:1;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;height:100%;gap:8px}
+  .bar .fill{width:100%;border-radius:8px 8px 3px 3px;height:0;transition:height 1.1s cubic-bezier(.2,.8,.2,1);
+    background:linear-gradient(180deg,rgba(120,220,255,.95),rgba(127,91,255,.55))}
+  .bar.hot .fill{background:linear-gradient(180deg,#ffd6ea,rgba(255,95,162,.6))}
+  .bar .x{font-size:11px;color:var(--dim);white-space:nowrap}
+  .bar .v{font-size:11px;color:#cdd2f7;opacity:0;transition:opacity .5s .6s}
+  .in .bar .v{opacity:.85}
+
+  /* 小时图 */
+  .hours{display:flex;align-items:flex-end;gap:clamp(2px,.55vw,7px);height:clamp(160px,22vh,220px);margin-top:30px}
+  .hours .h{flex:1;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;height:100%}
+  .hours .h i{display:block;width:100%;height:0;border-radius:5px 5px 2px 2px;transition:height 1s cubic-bezier(.2,.8,.2,1);
+    background:linear-gradient(180deg,rgba(140,120,255,.95),rgba(140,120,255,.25))}
+  .hours .h.peak i{background:linear-gradient(180deg,#ffe6a8,#ff7fb0)}
+  .hours .h b{font-size:9px;color:var(--dim);margin-top:6px;font-weight:400}
+
+  /* 榜单 */
+  .list{margin-top:26px;display:flex;flex-direction:column;gap:2px}
+  .li{display:grid;grid-template-columns:34px 1fr auto;gap:14px;align-items:center;padding:11px 6px;border-bottom:1px solid rgba(255,255,255,.06)}
+  .li .rk{font-size:13px;color:var(--dim);font-variant-numeric:tabular-nums}
+  .li .tt{font-size:14px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .li .tt em{font-style:normal;color:var(--muted);font-weight:400;font-size:12px;margin-left:8px}
+  .li .ct{font-size:12px;color:var(--a2);font-variant-numeric:tabular-nums}
+  .li.top .rk{color:var(--a3);font-weight:800}
+
+  /* 横向条 */
+  .hb{margin-top:24px;display:flex;flex-direction:column;gap:14px}
+  .hb .item{display:grid;grid-template-columns:minmax(84px,120px) 1fr auto;gap:14px;align-items:center;font-size:13px}
+  .hb .track{height:8px;border-radius:99px;background:rgba(255,255,255,.07);overflow:hidden}
+  .hb .track i{display:block;height:100%;width:0;border-radius:99px;transition:width 1.1s cubic-bezier(.2,.8,.2,1);
+    background:linear-gradient(90deg,var(--a1),var(--a2))}
+  .hb .val{color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+
+  /* 记录 */
+  .records{display:grid;grid-template-columns:repeat(2,1fr);gap:14px;margin-top:34px}
+  @media(max-width:760px){.records{grid-template-columns:1fr}}
+  .rec{border:1px solid var(--line);border-radius:20px;padding:22px;background:rgba(255,255,255,.03)}
+  .rec .k{font-size:11px;letter-spacing:.2em;color:var(--a3);text-transform:uppercase}
+  .rec .v{font-size:clamp(20px,2.6vw,30px);font-weight:800;margin-top:10px}
+  .rec .d{color:var(--muted);font-size:13px;margin-top:6px}
+
+  .quote{margin-top:44px;padding-left:18px;border-left:2px solid rgba(127,91,255,.7);color:#c9cdf0;font-size:clamp(14px,1.5vw,17px)}
+  .foot{margin-top:60px;padding-top:24px;border-top:1px solid rgba(255,255,255,.08);color:var(--dim);font-size:12px;line-height:2}
+  .foot b{color:#a9aed2;font-weight:600}
+
+  .reveal{opacity:0;transform:translateY(26px);transition:opacity .8s ease,transform .8s cubic-bezier(.2,.8,.2,1)}
+  .reveal.in{opacity:1;transform:none}
+</style>
+</head>
+<body>
+<div class="bg"><div class="stars"></div></div>
+<div class="progress" id="prog"></div>
+<div class="brand">MusicBee · 2026</div>
+
+<main>
+  <!-- ===== 封面 ===== -->
+  <section class="screen cover">
+    <div class="disc"></div>
+    <div class="kicker">MUSIC REPORT · 私人版</div>
+    <div class="year">2026</div>
+    <h1>我的听歌报告</h1>
+    <p class="sub">这一年，你把 <b id="coverHours">219</b> 小时交给了耳机</p>
+    <div class="meta">
+      <span class="chip">数据源 · MusicBee 播放记录</span>
+      <span class="chip">2026.02.21 — 2026.12.19</span>
+      <span class="chip">不封存，永久可查</span>
+    </div>
+    <div class="scrollhint">向下滚动，开始回顾<span></span></div>
+  </section>
+
+  <!-- ===== 总览 ===== -->
+  <section class="reveal">
+    <div class="kicker">01 · 年度数字</div>
+    <h2>你今年一共听了 <span class="hl" id="t1">3,220</span> 首歌</h2>
+    <p class="lead">平均每天 23.5 首、1.6 小时。把它们连起来播放，差不多是 <b>9 天 3 小时</b> 不间断的音乐。</p>
+    <div class="grid4">
+      <div class="stat"><div class="n" data-count="3220">0</div><div class="l">播放次数</div></div>
+      <div class="stat"><div class="n" data-count="219">0</div><div class="l">累计小时</div></div>
+      <div class="stat"><div class="n" data-count="137">0</div><div class="l">有音乐陪伴的天数</div></div>
+      <div class="stat"><div class="n" data-count="68">0</div><div class="l">听过的歌手</div></div>
+    </div>
+    <p class="tiny" style="margin-top:22px">共 1,288 首不同的歌、242 张专辑 —— 你 4,843 首的曲库里，只有 <b style="color:#c9cdf0">26.6%</b> 在今年被点亮过。</p>
+  </section>
+
+  <!-- ===== 年度歌手 ===== -->
+  <section class="reveal">
+    <div class="kicker">02 · 年度歌手</div>
+    <div class="panel">
+      <div class="glow"></div>
+      <div class="kicker" style="color:#ffb3d1">你今年最常按下播放的人</div>
+      <div class="crown">周杰伦</div>
+      <p class="lead" style="margin-top:16px">691 次播放 · 44.9 小时 · 全年 <b>21.5%</b> 的耳朵都给了他，横跨 125 首作品。</p>
+      <div class="split">
+        <div class="rec" style="background:rgba(255,255,255,.05)">
+          <div class="k">你的歌手日</div>
+          <div class="v">3 月</div>
+          <div class="d">单月 360 次，是全年对他最上头的月份</div>
+        </div>
+        <div class="rec" style="background:rgba(255,255,255,.05)">
+          <div class="k">年度浓度</div>
+          <div class="v">TA 的歌占 1/5</div>
+          <div class="d">每 5 次播放，就有 1 次是周杰伦</div>
+        </div>
+      </div>
+    </div>
+    <div class="hb">
+      <div class="item"><span>周杰伦</span><span class="track"><i data-w="100"></i></span><span class="val">691</span></div>
+      <div class="item"><span>李荣浩</span><span class="track"><i data-w="83.6"></i></span><span class="val">578</span></div>
+      <div class="item"><span>林俊杰</span><span class="track"><i data-w="61.2"></i></span><span class="val">423</span></div>
+      <div class="item"><span>S.H.E</span><span class="track"><i data-w="29.5"></i></span><span class="val">204</span></div>
+      <div class="item"><span>潘玮柏</span><span class="track"><i data-w="16.2"></i></span><span class="val">112</span></div>
+      <div class="item"><span>薛之谦</span><span class="track"><i data-w="15.3"></i></span><span class="val">106</span></div>
+    </div>
+  </section>
+
+  <!-- ===== 年度单曲 ===== -->
+  <section class="reveal">
+    <div class="kicker">03 · 年度单曲</div>
+    <div class="split">
+      <div class="panel" style="margin-top:0">
+        <div class="glow" style="background:radial-gradient(circle,#46e0ff,transparent 70%)"></div>
+        <div class="kicker" style="color:#8be9ff">你的年度单曲</div>
+        <div class="num-big">老伴</div>
+        <p class="lead" style="margin-top:10px">李荣浩 · 全年 <b>61 次</b><br><span style="color:#8b90b8">它没有登上任何榜单，却上过你最多次的“再来一遍”。</span></p>
+      </div>
+      <div class="panel" style="margin-top:0">
+        <div class="glow" style="background:radial-gradient(circle,#ff5fa2,transparent 70%)"></div>
+        <div class="kicker">年度单曲循环</div>
+        <div class="num-big" style="background:linear-gradient(120deg,#fff,#ffb3d1);-webkit-background-clip:text;background-clip:text;color:transparent">34 次</div>
+        <p class="lead" style="margin-top:10px">《不讲不讲》· FLOOD芙拉得<br><span style="color:#8b90b8">2026 年 12 月 19 日，一天之内，你把这一首按了 34 遍。</span></p>
+      </div>
+    </div>
+    <div class="quote">有些歌是“今天想听”，有些歌是“今天只能听这个”。</div>
+  </section>
+
+  <!-- ===== 年度专辑 ===== -->
+  <section class="reveal">
+    <div class="kicker">04 · 年度专辑</div>
+    <h2>《太阳之子》，你听了 <span class="hl">341</span> 次</h2>
+    <p class="lead">周杰伦 2026 年的新专辑，从发行那天起就几乎成了你的背景音。</p>
+    <div class="list">
+      <div class="li top"><span class="rk">01</span><span class="tt">太阳之子<em>周杰伦</em></span><span class="ct">341</span></div>
+      <div class="li"><span class="rk">02</span><span class="tt">黑马<em>李荣浩</em></span><span class="ct">177</span></div>
+      <div class="li"><span class="rk">03</span><span class="tt">模特<em>李荣浩</em></span><span class="ct">161</span></div>
+      <div class="li"><span class="rk">04</span><span class="tt">情義<em>任贤齐</em></span><span class="ct">105</span></div>
+      <div class="li"><span class="rk">05</span><span class="tt">11月的萧邦<em>周杰伦</em></span><span class="ct">95</span></div>
+    </div>
+  </section>
+
+  <!-- ===== 月度 ===== -->
+  <section class="reveal">
+    <div class="kicker">05 · 你的音乐日历</div>
+    <h2>3 月最吵，8 月最静</h2>
+    <p class="lead">3 月你听了 <b>994 次、64.8 小时</b>——那是你刚把 MusicBee 装好的第一个整月。8 月只有 39 次，夏天你大概在别处。</p>
+    <div class="chart" id="monthChart"></div>
+    <p class="tiny" style="margin-top:14px">单位：播放次数 · 横轴：月份（1–2 月无数据，媒体库 2 月 20 日建立）</p>
+  </section>
+
+  <!-- ===== 生物钟 ===== -->
+  <section class="reveal">
+    <div class="kicker">06 · 你的音乐生物钟</div>
+    <h2>晚上 20 点，是你每天的开灯时间</h2>
+    <p class="lead">20 点整这一个小时里，你就播了 <b>1,418</b> 次——占全年的 <b>44%</b>。20–22 点合计 73%，深夜（23–6 点）只有 1.9%。你不是夜猫子，你是标准的晚八点档听众。</p>
+    <div class="hours" id="hourChart"></div>
+    <p class="tiny" style="margin-top:14px">横轴：0–23 时，纵轴：播放次数</p>
+    <div class="split" style="margin-top:34px">
+      <div class="rec"><div class="k">周末浓度</div><div class="v">42.7%</div><div class="d">周日 719 次、周六 656 次，周三最冷 299 次</div></div>
+      <div class="rec"><div class="k">黄金时段</div><div class="v">20:00 – 23:00</div><div class="d">2,419 次（占 75%），一天里真正属于音乐的三个小时</div></div>
+    </div>
+  </section>
+
+  <!-- ===== 曲风与年代 ===== -->
+  <section class="reveal">
+    <div class="kicker">07 · 你听的是什么</div>
+    <h2>一半的耳朵，留在了 2000 年代</h2>
+    <p class="lead">按歌曲发行年份统计：2000–2009 年的歌占了 <b>1,517</b> 次播放，比 2010 年代（685）和 2020 年代（740）都多。</p>
+    <div class="hb" id="decadeChart"></div>
+    <div class="split" style="margin-top:36px">
+      <div class="rec"><div class="k">最老的一首</div><div class="v" style="font-size:22px">一场游戏一场梦</div><div class="d">王杰 · 1987 年</div></div>
+      <div class="rec"><div class="k">最新的一首</div><div class="v" style="font-size:22px">太阳之子</div><div class="d">周杰伦 · 2026 年</div></div>
+    </div>
+    <div class="hb" id="genreChart" style="margin-top:34px"></div>
+    <p class="tiny" style="margin-top:12px">曲风取自文件元数据标签，约 43% 的曲目未写入曲风信息，故仅作参考。</p>
+  </section>
+
+  <!-- ===== 硬核记录 ===== -->
+  <section class="reveal">
+    <div class="kicker">08 · 你的年度纪录</div>
+    <h2>四件只有数据知道的事</h2>
+    <div class="records">
+      <div class="rec"><div class="k">最长连续听歌</div><div class="v">29 天</div><div class="d">2026.03.06 — 04.03，一天没落</div></div>
+      <div class="rec"><div class="k">最长一口气</div><div class="v">4 小时 43 分</div><div class="d">2026.03.09 19:04 起，连播 73 首</div></div>
+      <div class="rec"><div class="k">最猛的一天</div><div class="v">95 首</div><div class="d">2026.02.23，刚装好播放器的第 3 天</div></div>
+      <div class="rec"><div class="k">第一首歌</div><div class="v" style="font-size:22px">就是我</div><div class="d">林俊杰 · 2026.02.21 12:50</div></div>
+    </div>
+  </section>
+
+  <!-- ===== 王座交接 ===== -->
+  <section class="reveal">
+    <div class="kicker">09 · 这一年的变化</div>
+    <h2>上半年是周杰伦，下半年是李荣浩</h2>
+    <p class="lead">1–7 月你播了 2,200 次，8–12 月 1,020 次。上半年的第一是周杰伦（487 次），下半年他退到第二（204 次），<b>李荣浩</b> 以 254 次接棒——今年你对他从“听几首”变成了“整张专辑循环”。</p>
+    <div class="split">
+      <div class="panel" style="margin-top:20px">
+        <div class="kicker" style="color:#8be9ff">1–7 月 TOP 3</div>
+        <div class="hb" style="margin-top:16px">
+          <div class="item"><span>周杰伦</span><span class="track"><i data-w="100"></i></span><span class="val">487</span></div>
+          <div class="item"><span>林俊杰</span><span class="track"><i data-w="80.7"></i></span><span class="val">393</span></div>
+          <div class="item"><span>李荣浩</span><span class="track"><i data-w="66.5"></i></span><span class="val">324</span></div>
+        </div>
+      </div>
+      <div class="panel" style="margin-top:20px">
+        <div class="kicker">8–12 月 TOP 3</div>
+        <div class="hb" style="margin-top:16px">
+          <div class="item"><span>李荣浩</span><span class="track"><i data-w="100" style="background:linear-gradient(90deg,#ff5fa2,#ffb3d1)"></i></span><span class="val">254</span></div>
+          <div class="item"><span>周杰伦</span><span class="track"><i data-w="80.3"></i></span><span class="val">204</span></div>
+          <div class="item"><span>胡彦斌</span><span class="track"><i data-w="35"></i></span><span class="val">89</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="quote">今年还新收了几位歌手进你的常听名单：曹杨、F4、朴树、张惠妹、BY2、FLOOD芙拉得。</div>
+  </section>
+
+  <!-- ===== TOP20 ===== -->
+  <section class="reveal">
+    <div class="kicker">10 · 年度歌单</div>
+    <h2>你的 2026 TOP 20</h2>
+    <p class="lead">按播放次数排序。1288 首歌里，这 20 首占了你全年 <b>18%</b> 的播放。</p>
+    <div class="list" id="topList"></div>
+  </section>
+
+  <!-- ===== 结尾 ===== -->
+  <section class="screen reveal">
+    <div class="kicker">11 · 碎片</div>
+    <h2>QQ 把这一年做成了手串，<br>你的这一份，存在自己硬盘里</h2>
+    <p class="lead">平台版年度报告 365 天后就消失，而这份报告的每一个数字，都来自你本机 <code style="color:#a9aed2">LastFmScrobble.log</code> 里的 3,220 条原始记录和曲库标签——随时可以重算、重新排序、按任意时间段切片。</p>
+    <div class="quote">明年这个时候，它还会多出一年可以对比。</div>
+    <div class="foot">
+      <b>数据说明</b><br>
+      · 来源：MusicBee 媒体库（<b>我的音乐/MusicBeeLibrary.mbl</b>）音频标签 + Last.fm scrobble 日志（3,348 条记录，取 3,220 条成功回传作为播放事件）。<br>
+      · 时间范围：2026.02.21 — 2026.12.19。1 月 1 日至 2 月 20 日无记录（MusicBee 于 2 月 20 日安装），故全年总量偏保守。<br>
+      · 时长按文件内嵌时长累加；1 首记录匹配不到标签，按 4 分钟估算。曲风覆盖率 57%。<br>
+      · “超过 xx% 用户”这类平台话术本地无法计算，故全部替换为你自己的曲库比例。<br>
+      生成于 2026.12.20 · 全部数据留在本机。
+    </div>
+  </section>
+</main>
+
+<script>
+const DATA = /*__DATA__*/{};
+// ---------- 顶部进度条 ----------
+const prog = document.getElementById('prog');
+addEventListener('scroll', () => {
+  const h = document.documentElement;
+  const p = h.scrollTop / (h.scrollHeight - h.clientHeight || 1);
+  prog.style.width = (p * 100).toFixed(2) + '%';
+}, {passive: true});
+
+// ---------- 进场动画 ----------
+const io = new IntersectionObserver((es) => {
+  es.forEach(e => {
+    if (!e.isIntersecting) return;
+    e.target.classList.add('in');
+    // 横向条
+    e.target.querySelectorAll('.hb .track i').forEach(i => i.style.width = i.dataset.w + '%');
+    // 柱状图
+    e.target.querySelectorAll('.bar .fill').forEach(f => f.style.height = f.dataset.h + '%');
+    e.target.querySelectorAll('.hours .h i').forEach(f => f.style.height = f.dataset.h + '%');
+    // 数字滚动
+    e.target.querySelectorAll('[data-count]').forEach(n => {
+      if (n.dataset.done) return;
+      n.dataset.done = '1';
+      const to = +n.dataset.count, t0 = performance.now(), dur = 1200;
+      const step = t => {
+        const k = Math.min(1, (t - t0) / dur);
+        const e2 = 1 - Math.pow(1 - k, 3);
+        n.textContent = Math.round(to * e2).toLocaleString('en-US');
+        if (k < 1) requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    });
+    io.unobserve(e.target);
+  });
+}, {threshold: 0.18});
+document.querySelectorAll('.reveal').forEach(el => io.observe(el));
+
+// ---------- 月度图 ----------
+(function(){
+  const box = document.getElementById('monthChart');
+  const months = ['1','2','3','4','5','6','7','8','9','10','11','12'];
+  const vals = months.map((_, i) => (DATA.monthly || []).find(m => m.m === i + 1) || {plays: 0});
+  const max = Math.max(...vals.map(v => v.plays), 1);
+  box.innerHTML = vals.map((v, i) => {
+    const h = Math.max(v.plays / max * 100, v.plays ? 3 : 0);
+    return `<div class="bar ${v.plays === max ? 'hot' : ''}">
+      <span class="v">${v.plays || ''}</span>
+      <span class="fill" data-h="${h}"></span>
+      <span class="x">${months[i]}月</span></div>`;
+  }).join('');
+})();
+
+// ---------- 小时图 ----------
+(function(){
+  const box = document.getElementById('hourChart');
+  const vals = DATA.hourly || [];
+  const max = Math.max(...vals, 1);
+  box.innerHTML = vals.map((v, i) => {
+    const h = Math.max(v / max * 100, v ? 2 : 0);
+    return `<div class="h ${v === max ? 'peak' : ''}"><i data-h="${h}"></i><b>${i}</b></div>`;
+  }).join('');
+})();
+
+// ---------- 年代 ----------
+(function(){
+  const box = document.getElementById('decadeChart');
+  const d = DATA.decades || [];
+  const max = Math.max(...d.map(x => x[1]), 1);
+  const label = y => y + 's';
+  box.innerHTML = d.map(([y, c]) =>
+    `<div class="item"><span>${label(y)}</span><span class="track"><i data-w="${(c / max * 100).toFixed(1)}"></i></span><span class="val">${c}</span></div>`
+  ).join('');
+})();
+
+// ---------- 曲风 ----------
+(function(){
+  const box = document.getElementById('genreChart');
+  const g = (DATA.genres || []).slice(0, 6);
+  const max = Math.max(...g.map(x => x[1]), 1);
+  box.innerHTML = g.map(([name, c]) =>
+    `<div class="item"><span>${name}</span><span class="track"><i data-w="${(c / max * 100).toFixed(1)}" style="background:linear-gradient(90deg,#ff5fa2,#b79bff)"></i></span><span class="val">${c}</span></div>`
+  ).join('');
+})();
+
+// ---------- TOP20 ----------
+(function(){
+  const box = document.getElementById('topList');
+  box.innerHTML = (DATA.top_tracks || []).map((t, i) => `
+    <div class="li ${i < 3 ? 'top' : ''}">
+      <span class="rk">${String(i + 1).padStart(2, '0')}</span>
+      <span class="tt">${t.title}<em>${t.artist}</em></span>
+      <span class="ct">${t.plays} 次</span>
+    </div>`).join('');
+})();
+</script>
+</body>
+</html>
