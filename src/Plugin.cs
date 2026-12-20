@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Drawing;
 using System.IO;
 using System.Reflection;
 using System.Text;
@@ -30,6 +31,7 @@ namespace MusicBeePlugin
         private string _dataRoot;
         private string _logPath;
         private int _minPlayMs = DefaultMinPlayMs;
+        private int _libraryFiles;
 
         // 当前播放状态
         private PlayRecord _cur;
@@ -40,6 +42,7 @@ namespace MusicBeePlugin
 
         private ToolStripItem _menuYear;
         private ToolStripItem _menuAll;
+        private ToolStripItem _menuCfg;
         private bool _menuAdded;
 
         // ===================== 生命周期 =====================
@@ -55,11 +58,14 @@ namespace MusicBeePlugin
             _about.Author = "bark";
             _about.TargetApplication = "";
             _about.VersionMajor = 0;
-            _about.VersionMinor = 2;
-            _about.Revision = 0;
+            _about.VersionMinor = 3;
+            _about.Revision = 1;
             _about.MinInterfaceVersion = MinInterfaceVersion;
             _about.MinApiRevision = MinApiRevision;
             _about.ReceiveNotifications = ReceiveNotificationFlags.StartupOnly | ReceiveNotificationFlags.PlayerEvents;
+            // MusicBee 3.7 的内嵌配置面板通道在我们的插件上必抛 NullReferenceException
+            // （即使面板里只有一个 Label），把高度设为 0 走“无内嵌面板”路线，
+            // 设置改为 Tools 菜单里的独立窗口。
             _about.ConfigurationPanelHeight = 0;
 
             try
@@ -97,8 +103,46 @@ namespace MusicBeePlugin
             catch (Exception ex) { Log("notify error: " + ex.Message); }
         }
 
-        public void Configure(IntPtr panelHandle) { }
-        public void SaveSettings() { }
+        public void Configure(IntPtr panelHandle)
+        {
+            try
+            {
+                Log("configure called · handle=" + panelHandle);
+                if (panelHandle == IntPtr.Zero)
+                {
+                    // 首选项里点“设置...”时 MusicBee 传 Zero：弹我们自己的窗口
+                    ShowSettingsDialog();
+                    return;
+                }
+                // 内嵌面板通道在 3.7 上会崩，这里不再往宿主面板里塞控件，只记日志。
+                Log("configure: inline panel ignored (disabled by design)");
+                return;
+            }
+            catch (Exception ex) { Log("configure error: " + ex); }
+        }
+
+        public void SaveSettings()
+        {
+            try
+            {
+                SaveConfig(_minPlayMs / 1000, _libraryFiles);
+                Log("settings saved: minPlaySeconds=" + (_minPlayMs / 1000) + " libraryFiles=" + _libraryFiles);
+            }
+            catch (Exception ex) { Log("save settings error: " + ex); }
+        }
+
+        private void SaveConfig(int minSec, int libraryFiles)
+        {
+            _libraryFiles = libraryFiles;
+            WriteLine(Path.Combine(_dataRoot, "config.json"),
+                "{\n" +
+                "  \"minPlaySeconds\": " + minSec + ",\n" +
+                "  \"pollIntervalMs\": " + TickMs + ",\n" +
+                "  \"sessionGapMinutes\": " + SessionGapMinutes + ",\n" +
+                "  \"libraryFiles\": " + libraryFiles + ",\n" +
+                "  \"comment\": \"minPlaySeconds：听完多少秒才算一次播放；libraryFiles：曲库文件数，用于算曲库覆盖率，0 表示不统计\"\n" +
+                "}");
+        }
         public void Uninstall() { }
 
         public void Close(PluginCloseReason reason)
@@ -120,10 +164,76 @@ namespace MusicBeePlugin
             {
                 _menuYear = _api.MB_AddMenuItem("Tools/听歌年鉴 - 本年报告", "", (s, e) => OpenReport(false));
                 _menuAll = _api.MB_AddMenuItem("Tools/听歌年鉴 - 历年报告", "", (s, e) => OpenReport(true));
+                _menuCfg = _api.MB_AddMenuItem("Tools/听歌年鉴 - 设置…", "", (s, e) => ShowSettingsDialog());
                 _menuAdded = _menuYear != null;
                 Log("menu items added: " + _menuAdded);
             }
             catch (Exception ex) { Log("menu error: " + ex.Message); }
+        }
+
+        private void ShowSettingsDialog()
+        {
+            try
+            {
+                using (var f = new Form())
+                {
+                    f.Text = "听歌年鉴 · 设置";
+                    f.FormBorderStyle = FormBorderStyle.FixedDialog;
+                    f.StartPosition = FormStartPosition.CenterScreen;
+                    f.MaximizeBox = false;
+                    f.MinimizeBox = false;
+                    f.ClientSize = new Size(460, 210);
+                    f.Font = SystemFonts.MessageBoxFont;
+
+                    var lblRoot = new Label
+                    {
+                        Text = "数据目录：" + _dataRoot,
+                        AutoSize = false,
+                        Bounds = new Rectangle(16, 16, 428, 34)
+                    };
+                    var lblSec = new Label { Text = "少于多少秒不算一次播放：", AutoSize = true, Location = new Point(16, 62) };
+                    var numSec = new NumericUpDown
+                    {
+                        Bounds = new Rectangle(200, 58, 72, 24),
+                        Minimum = 0,
+                        Maximum = 300,
+                        Value = Math.Max(0, Math.Min(300, _minPlayMs / 1000))
+                    };
+                    var lblSecUnit = new Label { Text = "秒（0 = 全部记录）", AutoSize = true, Location = new Point(280, 62) };
+
+                    var lblLib = new Label { Text = "曲库文件数（算覆盖率用）：", AutoSize = true, Location = new Point(16, 96) };
+                    var numLib = new NumericUpDown
+                    {
+                        Bounds = new Rectangle(200, 92, 84, 24),
+                        Minimum = 0,
+                        Maximum = 999999,
+                        Value = Math.Max(0, Math.Min(999999, _libraryFiles))
+                    };
+                    var lblLibHint = new Label { Text = "0 = 不统计", AutoSize = true, Location = new Point(292, 96) };
+
+                    var btnOpen = new Button { Text = "打开数据目录", Bounds = new Rectangle(16, 160, 110, 30) };
+                    btnOpen.Click += (s, e) =>
+                    {
+                        try { Process.Start(new ProcessStartInfo("explorer.exe", "\"" + _dataRoot + "\"") { UseShellExecute = true }); }
+                        catch (Exception ex) { Log("open dir error: " + ex.Message); }
+                    };
+                    var btnOk = new Button { Text = "确定", Bounds = new Rectangle(266, 160, 84, 30), DialogResult = DialogResult.OK };
+                    var btnCancel = new Button { Text = "取消", Bounds = new Rectangle(360, 160, 84, 30), DialogResult = DialogResult.Cancel };
+
+                    f.Controls.AddRange(new Control[] { lblRoot, lblSec, numSec, lblSecUnit, lblLib, numLib, lblLibHint, btnOpen, btnOk, btnCancel });
+                    f.AcceptButton = btnOk;
+                    f.CancelButton = btnCancel;
+
+                    Log("settings dialog opening");
+                    if (f.ShowDialog() == DialogResult.OK)
+                    {
+                        _minPlayMs = (int)numSec.Value * 1000;
+                        SaveConfig((int)numSec.Value, (int)numLib.Value);
+                        Log("settings saved from dialog: minPlaySeconds=" + numSec.Value + " libraryFiles=" + numLib.Value);
+                    }
+                }
+            }
+            catch (Exception ex) { Log("settings dialog error: " + ex); }
         }
 
         private void OpenReport(bool allYears)
@@ -357,20 +467,15 @@ namespace MusicBeePlugin
             string cfg = Path.Combine(_dataRoot, "config.json");
             if (!File.Exists(cfg))
             {
-                WriteLine(cfg,
-                    "{\n" +
-                    "  \"minPlaySeconds\": 5,\n" +
-                    "  \"pollIntervalMs\": 1000,\n" +
-                    "  \"sessionGapMinutes\": 30,\n" +
-                    "  \"libraryFiles\": 0,\n" +
-                    "  \"comment\": \"minPlaySeconds：听完多少秒才算一次播放（改后需重启 MusicBee）；libraryFiles：曲库文件数，用于算曲库覆盖率，0 表示不统计\"\n" +
-                    "}");
+                SaveConfig(DefaultMinPlayMs / 1000, 0);
             }
             try
             {
                 string txt = File.ReadAllText(cfg);
                 Match m = Regex.Match(txt, "\"minPlaySeconds\"\\s*:\\s*(\\d+)");
                 if (m.Success) _minPlayMs = int.Parse(m.Groups[1].Value) * 1000;
+                Match m2 = Regex.Match(txt, "\"libraryFiles\"\\s*:\\s*(\\d+)");
+                if (m2.Success) _libraryFiles = int.Parse(m2.Groups[1].Value);
             }
             catch { }
         }
