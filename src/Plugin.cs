@@ -860,7 +860,7 @@ namespace MusicBeePlugin
 
         // 报告脚本（Python + 模板 + cmd）编译进 DLL，首次运行自动解包到 <数据根>\report。
         // 这样别人装插件只需要一个 mb_MusicYearbook.dll，不用再手工拷脚本。
-        private const string ReportAssetsVersion = "5";
+        private const string ReportAssetsVersion = "6";
 
         private void EnsureReportAssets()
         {

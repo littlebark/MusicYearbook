@@ -124,9 +124,10 @@ def build_stats(rows, scope):
 
     parsed = [parse(r) for r in rows]
     # 与原版口径一致：skipped（播了 5~30 秒就切走）不算一次播放，只用来算切走率；
-    # crashed（上次异常退出留下的残缺记录）也排除，避免把半首当成一首。
+    # crashed（上次异常退出留下的残缺记录）也排除，避免把半首当成一首；
+    # provisional（正在播、还没回填的那一条）同样排除，否则“边听边生成”会多算一次。
     quick = [r for r in parsed if r.get('skipped') or r.get('crashed')]
-    rows = [r for r in parsed if not (r.get('skipped') or r.get('crashed'))]
+    rows = [r for r in parsed if not (r.get('skipped') or r.get('crashed') or r.get('provisional'))]
     attempts = len(parsed)
     if not rows:
         return None
