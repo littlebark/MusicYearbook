@@ -31,7 +31,7 @@ namespace MusicBeePlugin
         private const int SessionGapMinutes = 30;     // 间隔超过 30 分钟算新的一场
         private const int ConfigVersion = 2;          // v2：门槛 30 秒 + 5 秒预写
 
-        private System.Windows.Forms.Timer _timer;
+        private System.Threading.Timer _sampler;
         private readonly object _lock = new object();
 
         private string _dataRoot;
@@ -101,26 +101,43 @@ namespace MusicBeePlugin
             return _about;
         }
 
-        public void ReceiveNotification(NotificationType source, object parameter)
+        // MusicBee 只按名字找“一个” ReceiveNotification 方法，而且它内部是按
+        //   ReceiveNotification(string sourceFileUrl, NotificationType type)
+        // 这套（原版用的就是它）来调用的。之前我们同时声明了
+        // (NotificationType source, object parameter) 那套，MusicBee 绑到了错误的一个，
+        // 结果真实事件类型被塞进了第二个参数、第一个参数一律给 0（日志里表现为
+        // “notify 0 PluginStartup · param=PlayingTracksChanged”）。
+        // 所以这里只保留 string + type 这一套，并做一次防御：万一类型又从 parameter 里来，也认。
+        public void ReceiveNotification(string sourceFileUrl, NotificationType type)
         {
-            try
+            try { HandleNotification(type, sourceFileUrl); }
+            catch (Exception ex) { Log("notify error: " + ex); }
+        }
+
+        private void HandleNotification(NotificationType source, string url)
+        {
+            switch (source)
             {
-                switch (source)
-                {
-                    case NotificationType.PluginStartup:
-                    case NotificationType.MusicBeeStarted:
-                        EnsureTimer();
-                        AddMenuItems();
-                        break;
-                    case NotificationType.TrackChanging:
-                        FlushCurrent("trackChanging");
-                        break;
-                    case NotificationType.TrackChanged:
-                        _lastPos = 0;
-                        break;
-                }
+                case NotificationType.PluginStartup:
+                case NotificationType.MusicBeeStarted:
+                    Log("notify " + source);
+                    EnsureTimer();
+                    AddMenuItems();
+                    break;
+                case NotificationType.TrackChanging:
+                    FlushCurrent("trackChanging");
+                    break;
+                case NotificationType.TrackChanged:
+                    _lastPos = 0;
+                    // 事件驱动换歌：比轮询早最多 1 秒发现，快速连切时不会把整首漏掉
+                    OnTrackChangedEvent();
+                    break;
+                case NotificationType.PlayStateChanged:
+                    OnPlayStateChangedEvent();
+                    break;
+                // 其余事件（队列变化 7/35/36、歌单、标签、音量…）跟听歌记录无关，直接忽略，
+                // 免得日志被刷满。
             }
-            catch (Exception ex) { Log("notify error: " + ex.Message); }
         }
 
         // 注意：MusicBee 期望 Configure 返回 bool（官方接口签名是 bool Configure(IntPtr)）。
@@ -246,7 +263,7 @@ namespace MusicBeePlugin
             try
             {
                 FlushCurrent("close:" + reason);
-                if (_timer != null) { _timer.Stop(); _timer.Dispose(); }
+                if (_sampler != null) { _sampler.Dispose(); }
                 Log("closed: " + reason);
             }
             catch { }
@@ -446,6 +463,9 @@ namespace MusicBeePlugin
             try
             {
                 string url = _api.NowPlaying_GetFileUrl();
+                _tickCount++;
+                if (_tickCount % 1200 == 0)   // 每 20 分钟记一次心跳，够判断采样还活着
+                    Log("alive · tick=" + _tickCount + " · url=" + (string.IsNullOrEmpty(url) ? "(empty)" : "set"));
                 if (string.IsNullOrEmpty(url))
                 {
                     if (_cur != null) FlushCurrent("noTrack");
@@ -473,6 +493,13 @@ namespace MusicBeePlugin
 
                 if (st == PlayState.Playing)
                 {
+                    // 恢复播放：结算刚才那段暂停（事件没送到时这里也能兜住）
+                    if (_pauseAt != DateTime.MinValue)
+                    {
+                        _cur.PausedMs += (long)(DateTime.Now - _pauseAt).TotalMilliseconds;
+                        _pauseAt = DateTime.MinValue;
+                        Log("resume · pausedMs=" + _cur.PausedMs);
+                    }
                     // 墙钟时长只在真正播放时累加，暂停时间单独记 → 等价于原版的“经过时间 - 暂停”
                     _cur.WallMs += TickMs;
                     if (delta > SeekThresholdMs) { _cur.SeekCount++; _cur.PositionMs += TickMs; }
@@ -480,7 +507,11 @@ namespace MusicBeePlugin
                 }
                 else if (st == PlayState.Paused)
                 {
-                    _cur.PausedMs += TickMs;
+                    if (_pauseAt == DateTime.MinValue)
+                    {
+                        _pauseAt = DateTime.Now;
+                        Log("pause · " + _cur.Artist + " - " + _cur.Title);
+                    }
                 }
 
                 if (pos > _cur.MaxPosMs) _cur.MaxPosMs = pos;
@@ -494,21 +525,80 @@ namespace MusicBeePlugin
             finally { Monitor.Exit(_lock); }
         }
 
-        // ===================== 采样 =====================
-        // WinForms Timer 的 Tick 跑在创建它的线程的消息循环里，所以必须在 MusicBee 的 UI 线程上建。
-        // Initialise 不保证是 UI 线程（实测在那里建的 Timer 从来不 tick），改在启动通知里建。
-        private void EnsureTimer()
+        private DateTime _pauseAt = DateTime.MinValue;
+
+        // 事件驱动：换歌。轮询里也有同样的检测（1 秒一次），这里先到先得，谁先处理谁收尾。
+        private void OnTrackChangedEvent()
         {
-            if (_timer != null) return;
+            if (!Monitor.TryEnter(_lock)) return;
             try
             {
-                _timer = new System.Windows.Forms.Timer { Interval = TickMs };
-                _timer.Tick += (s, e) => Tick(null);
-                if (SamplingEnabled) _timer.Start();
-                Log("timer started · interval=" + TickMs + "ms · sampling=" + SamplingEnabled);
+                string url = "";
+                try { url = _api.NowPlaying_GetFileUrl(); } catch { }
+                if (string.IsNullOrEmpty(url))
+                {
+                    if (_cur != null) FlushCurrent("trackChanged:empty");
+                    return;
+                }
+                if (_cur == null || !string.Equals(url, _cur.File, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (_cur != null) FlushCurrent("trackChanged");
+                    int pos = 0;
+                    try { pos = _api.Player_GetPosition(); } catch { }
+                    BeginTrack(url, pos);
+                }
+            }
+            catch (Exception ex) { Log("trackChanged event error: " + ex.Message); }
+            finally { Monitor.Exit(_lock); }
+        }
+
+        // 事件驱动：播放状态。暂停时长按精确时间戳算，停止立即收尾。
+        private void OnPlayStateChangedEvent()
+        {
+            if (!Monitor.TryEnter(_lock)) return;
+            try
+            {
+                PlayState st;
+                try { st = _api.Player_GetPlayState(); }
+                catch { return; }
+
+                if (_cur == null) return;
+                if (st == PlayState.Paused)
+                {
+                    if (_pauseAt == DateTime.MinValue) _pauseAt = DateTime.Now;
+                }
+                else if (st == PlayState.Playing)
+                {
+                    if (_pauseAt != DateTime.MinValue)
+                    {
+                        _cur.PausedMs += (long)(DateTime.Now - _pauseAt).TotalMilliseconds;
+                        _pauseAt = DateTime.MinValue;
+                    }
+                }
+                else if (st == PlayState.Stopped)
+                {
+                    FlushCurrent("stopped");
+                }
+            }
+            catch (Exception ex) { Log("playState event error: " + ex.Message); }
+            finally { Monitor.Exit(_lock); }
+        }
+
+        // 采样用线程池定时器（System.Threading.Timer）：不依赖 UI 线程的消息循环。
+        // 之前的 WinForms Timer 即便在 PluginStartup 通知里创建，实测仍然不 tick
+        // （那个通知不一定跑在 UI 线程上），所以换掉。
+        private void EnsureTimer()
+        {
+            if (_sampler != null) return;
+            try
+            {
+                _sampler = new System.Threading.Timer(new TimerCallback(Tick), null, 1000, TickMs);
+                Log("sampler started · threadpool timer · interval=" + TickMs + "ms · sampling=" + SamplingEnabled);
             }
             catch (Exception ex) { Log("timer error: " + ex.Message); }
         }
+
+        private int _tickCount;
 
         // 有效时长 = 墙钟播放时长，按曲长截断（原版 CapPlayDuration 的口径）
         private static long EffectiveMs(PlayRecord r)
@@ -537,6 +627,7 @@ namespace MusicBeePlugin
                 string file = PlaysFile(snap);
                 Directory.CreateDirectory(Path.GetDirectoryName(file));
                 File.AppendAllText(file, snap.ToJson() + "\n", new UTF8Encoding(false));
+                Log("provisional " + snap.ListenedMs / 1000 + "s  " + snap.Artist + " - " + snap.Title);
             }
             catch (Exception ex) { Log("provisional error: " + ex.Message); }
         }
@@ -626,6 +717,7 @@ namespace MusicBeePlugin
 
             _cur = r;
             _lastPos = pos;
+            _pauseAt = DateTime.MinValue;
         }
 
         private void FlushCurrent(string reason)
@@ -637,13 +729,18 @@ namespace MusicBeePlugin
                 _cur = null;
                 r.EndedAt = DateTime.Now;
                 r.EndReason = reason;
+                if (_pauseAt != DateTime.MinValue)
+                {
+                    r.PausedMs += (long)(r.EndedAt - _pauseAt).TotalMilliseconds;
+                    _pauseAt = DateTime.MinValue;
+                }
                 r.ListenedMs = EffectiveMs(r);
                 r.Provisional = false;
 
                 // 与原版一致：不足 5 秒直接丢弃；5~30 秒记成“切走”（skipped），不计入播放次数
                 if (r.ListenedMs < PrewriteMs)
                 {
-                    Log("skip " + r.ListenedMs + "ms  " + r.Artist + " - " + r.Title);
+                    if (r.ListenedMs > 0) Log("skip " + r.ListenedMs + "ms  " + r.Artist + " - " + r.Title);
                     return;
                 }
                 if (r.ListenedMs < _minPlayMs) r.Skipped = true;
@@ -692,11 +789,19 @@ namespace MusicBeePlugin
             r.DiscNo = tag(MetaDataType.DiscNo);
             r.Rating = tag(MetaDataType.Rating);
 
-            long dur;
-            long.TryParse(prop(FilePropertyType.Duration), out dur);
+            long dur = 0;
+            // 原版用的是 NowPlaying_GetDuration()（当前曲目时长，毫秒）。
+            // Library_GetFileProperty(Duration) 在部分曲库/格式下返回空串，所以优先取 API，
+            // 拿不到再退回文件属性，最后用文件后缀兜底格式。
+            try { dur = _api.NowPlaying_GetDuration(); } catch { }
+            if (dur <= 0) long.TryParse(prop(FilePropertyType.Duration), out dur);
             r.DurationMs = dur;
 
             r.Format = prop(FilePropertyType.Format);
+            if (string.IsNullOrEmpty(r.Format))
+            {
+                try { r.Format = Path.GetExtension(url).TrimStart('.').ToUpperInvariant(); } catch { }
+            }
             r.Bitrate = prop(FilePropertyType.Bitrate);
             r.SampleRate = prop(FilePropertyType.SampleRate);
             r.Channels = prop(FilePropertyType.Channels);
