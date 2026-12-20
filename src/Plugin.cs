@@ -22,16 +22,21 @@ namespace MusicBeePlugin
         private const string AppName = "MusicYearbook";
         private const int DefaultMinPlayMs = 5000;
         private const int TickMs = 1000;
+        // 排查用开关：false 时完全不采样（不调用任何 MusicBee API）
+        private const bool SamplingEnabled = true;
         private const int SeekThresholdMs = 2500;      // 位置跳变超过这个值算一次拖动
         private const int SessionGapMinutes = 30;     // 间隔超过 30 分钟算新的一场
 
-        private System.Threading.Timer _timer;
+        private System.Windows.Forms.Timer _timer;
         private readonly object _lock = new object();
 
         private string _dataRoot;
         private string _logPath;
         private int _minPlayMs = DefaultMinPlayMs;
         private int _libraryFiles;
+
+        private NumericUpDown _panelMinSec;
+        private NumericUpDown _panelLibraryFiles;
 
         // 当前播放状态
         private PlayRecord _cur;
@@ -53,10 +58,11 @@ namespace MusicBeePlugin
 
             _about.PluginInfoVersion = PluginInfoVersion;
             _about.Type = PluginType.General;
+            // 注意：Type 不能随便改（Service 类型下 MusicBee 不会加载 mb_*.dll 的一般插件行为）
             _about.Name = "听歌年鉴 (MusicYearbook)";
             _about.Description = "记录每一次播放（可离线、可回溯），并在工具菜单生成中文年度 / 历年听歌报告。数据保存在便携版安装目录的 AppData\\MusicYearbook。";
             _about.Author = "bark";
-            _about.TargetApplication = "";
+            _about.TargetApplication = "MusicBee";
             _about.VersionMajor = 0;
             _about.VersionMinor = 3;
             _about.Revision = 1;
@@ -66,7 +72,7 @@ namespace MusicBeePlugin
             // MusicBee 3.7 的内嵌配置面板通道在我们的插件上必抛 NullReferenceException
             // （即使面板里只有一个 Label），把高度设为 0 走“无内嵌面板”路线，
             // 设置改为 Tools 菜单里的独立窗口。
-            _about.ConfigurationPanelHeight = 0;
+            _about.ConfigurationPanelHeight = 150;
 
             try
             {
@@ -75,7 +81,11 @@ namespace MusicBeePlugin
                 _logPath = Path.Combine(_dataRoot, "plugin.log");
                 EnsureConfig();
                 Log("loaded · musicbee " + _api.MusicBeeVersion + " · api " + _api.ApiRevision + " · data=" + _dataRoot);
-                _timer = new System.Threading.Timer(Tick, null, TickMs, TickMs);
+                // 必须用 WinForms 定时器：它的 Tick 在 MusicBee 的 UI 线程上跑，
+                // 这样所有 MusicBee API 调用都在 UI 线程，跨线程调 API 会让 MusicBee 内部空引用崩溃。
+                _timer = new System.Windows.Forms.Timer { Interval = TickMs };
+                _timer.Tick += (s, e) => Tick(null);
+                if (SamplingEnabled) _timer.Start();
             }
             catch (Exception ex) { Log("init error: " + ex); }
 
@@ -103,30 +113,105 @@ namespace MusicBeePlugin
             catch (Exception ex) { Log("notify error: " + ex.Message); }
         }
 
-        public void Configure(IntPtr panelHandle)
+        // 注意：MusicBee 期望 Configure 返回 bool（官方接口签名是 bool Configure(IntPtr)）。
+        // 之前写成 void，MusicBee 反射调用后拿返回值当 bool 用 → 抛 NullReferenceException。
+        public bool Configure(IntPtr panelHandle)
         {
             try
             {
                 Log("configure called · handle=" + panelHandle);
                 if (panelHandle == IntPtr.Zero)
                 {
-                    // 首选项里点“设置...”时 MusicBee 传 Zero：弹我们自己的窗口
                     ShowSettingsDialog();
-                    return;
+                    return true;
                 }
-                // 内嵌面板通道在 3.7 上会崩，这里不再往宿主面板里塞控件，只记日志。
-                Log("configure: inline panel ignored (disabled by design)");
-                return;
+                Panel host = Panel.FromHandle(panelHandle) as Panel;
+                if (host == null) { Log("configure: host not a Panel"); return false; }
+                if (host.Controls.Count == 0) BuildConfigPanel(host);
+                return true;
             }
-            catch (Exception ex) { Log("configure error: " + ex); }
+            catch (Exception ex) { Log("configure error: " + ex); return false; }
+        }
+
+        private void BuildConfigPanel(Panel host)
+        {
+            // 自动布局，不写绝对坐标（MusicBee 偏好页宽度会随字体/DPI 变化）。
+            var table = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                ColumnCount = 3,
+                RowCount = 4,
+                Padding = new Padding(4, 2, 4, 2)
+            };
+            table.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            table.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            for (int i = 0; i < 4; i++) table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            var lblRoot = new Label
+            {
+                Text = "数据目录：" + _dataRoot,
+                AutoSize = true,
+                Anchor = AnchorStyles.Left
+            };
+            table.Controls.Add(lblRoot, 0, 0);
+            table.SetColumnSpan(lblRoot, 3);
+
+            var lblSec = new Label { Text = "少于多少秒不算一次播放：", AutoSize = true, Anchor = AnchorStyles.Left };
+            var numSec = new NumericUpDown
+            {
+                Minimum = 0,
+                Maximum = 300,
+                Value = Math.Max(0, Math.Min(300, _minPlayMs / 1000)),
+                Width = 64,
+                Anchor = AnchorStyles.Left
+            };
+            var lblSecUnit = new Label { Text = "秒（0 = 全部记录）", AutoSize = true, Anchor = AnchorStyles.Left };
+            table.Controls.Add(lblSec, 0, 1);
+            table.Controls.Add(numSec, 1, 1);
+            table.Controls.Add(lblSecUnit, 2, 1);
+
+            var lblLib = new Label { Text = "曲库文件数（算覆盖率用）：", AutoSize = true, Anchor = AnchorStyles.Left };
+            var numLib = new NumericUpDown
+            {
+                Minimum = 0,
+                Maximum = 999999,
+                Value = Math.Max(0, Math.Min(999999, _libraryFiles)),
+                Width = 80,
+                Anchor = AnchorStyles.Left
+            };
+            var lblLibHint = new Label { Text = "0 = 不统计", AutoSize = true, Anchor = AnchorStyles.Left };
+            table.Controls.Add(lblLib, 0, 2);
+            table.Controls.Add(numLib, 1, 2);
+            table.Controls.Add(lblLibHint, 2, 2);
+
+            var btnOpen = new Button { Text = "打开数据目录", AutoSize = true, Anchor = AnchorStyles.Left };
+            btnOpen.Click += (s, e) =>
+            {
+                try { Process.Start(new ProcessStartInfo("explorer.exe", "\"" + _dataRoot + "\"") { UseShellExecute = true }); }
+                catch (Exception ex) { Log("open dir error: " + ex.Message); }
+            };
+            table.Controls.Add(btnOpen, 0, 3);
+            table.SetColumnSpan(btnOpen, 2);
+
+            host.Controls.Add(table);
+
+            // 面板里的控件改动要等 MusicBee 调 SaveSettings 才生效，这里保持一致：
+            host.Disposed += (s, e) => { };
+            _panelMinSec = numSec;
+            _panelLibraryFiles = numLib;
+            Log("config panel built · host=" + host.Width + "x" + host.Height);
         }
 
         public void SaveSettings()
         {
             try
             {
-                SaveConfig(_minPlayMs / 1000, _libraryFiles);
-                Log("settings saved: minPlaySeconds=" + (_minPlayMs / 1000) + " libraryFiles=" + _libraryFiles);
+                int sec = _panelMinSec != null ? (int)_panelMinSec.Value : _minPlayMs / 1000;
+                int lib = _panelLibraryFiles != null ? (int)_panelLibraryFiles.Value : _libraryFiles;
+                _minPlayMs = sec * 1000;
+                SaveConfig(sec, lib);
+                Log("settings saved: minPlaySeconds=" + sec + " libraryFiles=" + lib);
             }
             catch (Exception ex) { Log("save settings error: " + ex); }
         }
@@ -150,7 +235,7 @@ namespace MusicBeePlugin
             try
             {
                 FlushCurrent("close:" + reason);
-                if (_timer != null) _timer.Dispose();
+                if (_timer != null) { _timer.Stop(); _timer.Dispose(); }
                 Log("closed: " + reason);
             }
             catch { }
